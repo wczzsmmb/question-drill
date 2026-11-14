@@ -1,0 +1,264 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* 中性灰底 + 纯白卡片 + 墨黑主按钮 + 靛紫单一强调色 */
+    --background: 240 7% 96%;
+    --foreground: 240 5% 15%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 5% 15%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 5% 15%;
+    --primary: 245 42% 51%;
+    --primary-foreground: 0 0% 100%;
+    --primary-soft: 245 55% 96%;
+    --secondary: 240 8% 96%;
+    --secondary-foreground: 240 5% 15%;
+    --muted: 240 8% 96%;
+    --muted-foreground: 240 4% 44%;
+    --accent: 245 40% 97%;
+    --accent-foreground: 245 42% 45%;
+    --destructive: 355 62% 46%;
+    --destructive-foreground: 0 0% 100%;
+    --destructive-soft: 355 80% 97%;
+    --success: 158 55% 30%;
+    --success-foreground: 0 0% 100%;
+    --success-soft: 155 55% 96%;
+    --border: 240 7% 90%;
+    --input: 240 7% 87%;
+    --ring: 245 42% 51%;
+    /* 墨黑：主按钮与深色块 */
+    --ink: 240 5% 16%;
+    --ink-foreground: 0 0% 100%;
+
+    --radius: 0.5rem;
+    --reading-size: 18px;
+
+    --shadow-soft: 0 1px 2px rgb(20 20 25 / 0.04), 0 1px 3px rgb(20 20 25 / 0.03);
+    --shadow-pop: 0 8px 28px -10px rgb(20 20 25 / 0.18), 0 2px 6px rgb(20 20 25 / 0.05);
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    margin: 0;
+    min-height: 100dvh;
+    font-size: 14px;
+    line-height: 22px;
+    font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+
+  ::selection {
+    background: hsl(var(--accent));
+  }
+}
+
+@layer components {
+  /* 页面底板：柔和渐变，桌面端像浮起来的一张白卡 */
+  .app-bg {
+    min-height: 100dvh;
+    background-color: hsl(var(--background));
+  }
+
+  @media (min-width: 640px) {
+    .app-bg {
+      padding: 32px 24px 48px;
+    }
+  }
+
+  .app-shell {
+    @apply relative mx-auto w-full max-w-shell bg-card;
+  }
+
+  .app-shell-raised {
+    @apply relative mx-auto w-full max-w-wide bg-card sm:rounded-xl sm:border sm:border-border sm:shadow-soft;
+  }
+
+  .page-shell {
+    @apply mx-auto w-full max-w-reading px-4 pb-28 pt-1 sm:px-7 sm:pb-10;
+  }
+
+  .page-shell-tight {
+    @apply mx-auto w-full max-w-reading px-4 pb-10 pt-1 sm:px-7;
+  }
+
+  .btn-ink {
+    background-color: hsl(var(--ink));
+    color: hsl(var(--ink-foreground));
+  }
+
+  .btn-ink:hover {
+    background-color: hsl(var(--ink) / 0.88);
+  }
+
+  .surface-card {
+    @apply rounded-lg border border-border bg-card p-4 sm:p-5;
+  }
+
+  .surface-quiet {
+    @apply rounded-lg bg-muted/60 p-3.5;
+  }
+
+  .hairline {
+    @apply h-px w-full bg-border;
+  }
+
+  .reading {
+    font-size: var(--reading-size);
+    line-height: 1.72;
+    letter-spacing: 0.002em;
+  }
+
+  .reading-sm {
+    font-size: calc(var(--reading-size) - 1px);
+    line-height: 1.65;
+  }
+
+  .analysis-block {
+    font-size: calc(var(--reading-size) - 2px);
+    line-height: 1.78;
+    letter-spacing: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .analysis-block p {
+    margin: 0;
+    min-height: 1.1em;
+  }
+
+  .analysis-block p + p {
+    margin-top: 0.5rem;
+  }
+
+  .annotation-mark {
+    border-radius: 0.25em;
+    padding: 0.04em 0;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+    cursor: pointer;
+  }
+
+  .annotation-blue,
+  .annotation-yellow {
+    background: hsl(var(--accent));
+  }
+
+  .annotation-green {
+    background: hsl(var(--success-soft));
+  }
+
+  .annotation-rose {
+    background: hsl(var(--destructive-soft));
+  }
+
+  .annotation-violet,
+  .annotation-purple {
+    background: #ede9fe;
+  }
+
+  .annotation-teal {
+    background: #ccfbf1;
+  }
+
+  .annotation-bold {
+    background: transparent;
+    font-weight: 600;
+  }
+
+  .safe-bottom {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  /* 练习页底部操作区 */
+  .bottom-bar {
+    @apply fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .bottom-bar-inner {
+    @apply mx-auto flex w-full max-w-content items-center gap-2 px-4 py-2.5 sm:px-8;
+  }
+
+  /* 主导航：手机贴底全宽，桌面收进顶部 */
+  .bottom-nav {
+    @apply fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .bottom-nav-inner {
+    @apply mx-auto flex w-full items-stretch justify-around;
+  }
+
+  .nav-item {
+    @apply flex min-w-0 flex-1 flex-col items-center gap-1 px-1 pb-2 pt-2.5 text-[11px] leading-4 text-muted-foreground transition-colors duration-150;
+  }
+
+  .nav-item-active {
+    @apply font-medium text-foreground;
+  }
+
+  @media (min-width: 640px) {
+    .bottom-nav {
+      display: none;
+    }
+
+    .bottom-bar {
+      position: sticky;
+      bottom: 0;
+      border-radius: 0;
+      box-shadow: none;
+      padding-bottom: 0;
+    }
+
+    .bottom-bar-inner {
+      max-width: theme('maxWidth.content');
+      padding: 0.875rem 2rem;
+    }
+  }
+
+  .page-prose {
+    @apply text-body text-foreground;
+    line-height: 1.75;
+  }
+
+  .stat-bar {
+    @apply h-1.5 overflow-hidden rounded-full bg-muted;
+  }
+
+  .stat-bar > span {
+    @apply block h-full rounded-full bg-primary transition-[width] duration-500 ease-smooth;
+  }
+
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #d4d4d8 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

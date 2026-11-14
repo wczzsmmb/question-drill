@@ -1,0 +1,10 @@
+{
+  "1": ["A","B","C","B","A","C","B","B","A","D","C","D","D","B","C","A",
+        "ABCD","AC","ABD","ACD","AB","ACD","AB","ABC","ABCD","ABCD","BCD","ABC","ACD","ABCD","ABC","ACD","ABCD"],
+  "2": ["C","A","C","D","C","B","D","C","A","C","D","D","A","B","A","D",
+        "BC","AC","BCD","ACD","BCD","ABD","ABCD","ABCD","ABC","ABCD","AD","ABD","ABD","ABC","ABCD","ABCD","ACD"],
+  "3": ["C","A","C","D","C","B","D","A","D","B","B","B","A","C","A","B",
+        "BD","BCD","AC","ABD","AB","BCD","ABCD","ABC","ABCD","ABCD","ACD","ABC","BCD","ABC","ACD","ABCD","ABC"],
+  "4": ["C","D","A","C","B","B","B","D","C","A","D","B","A","C","D","A",
+        "AD","AB","CD","ACD","ABC","ABCD","BCD","ABC","ABCD","ABCD","ABC","BCD","ABD","ABC","ABD","ABCD","ABCD"]
+}

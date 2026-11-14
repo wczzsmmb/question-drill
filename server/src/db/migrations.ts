@@ -1,0 +1,528 @@
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+/**
+ * 数据库版本迁移。只追加，不修改已经发布的迁移。
+ * 通过 schema_migrations 表记录已应用版本。
+ */
+export const migrations: Migration[] = [
+  {
+    version: 1,
+    name: 'initial-schema',
+    sql: `
+CREATE TABLE collections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  publisher TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  is_demo INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE papers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  year INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  sequence INTEGER NOT NULL DEFAULT 1,
+  default_duration_minutes INTEGER NOT NULL DEFAULT 40,
+  is_demo INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_papers_collection ON papers(collection_id);
+
+CREATE TABLE knowledge_points (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL DEFAULT '综合',
+  description TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK(type IN ('single','multi')),
+  stem TEXT NOT NULL,
+  image_url TEXT,
+  default_analysis TEXT NOT NULL DEFAULT '',
+  default_analysis_version INTEGER NOT NULL DEFAULT 1,
+  score REAL NOT NULL DEFAULT 1,
+  allow_option_shuffle INTEGER NOT NULL DEFAULT 1,
+  study_requirement TEXT CHECK(study_requirement IN ('memorize','understand','direct')),
+  content_type TEXT CHECK(content_type IN ('knowledge','confusion','wrong_option','supplement')),
+  tags TEXT NOT NULL DEFAULT '[]',
+  current_version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(paper_id, number)
+);
+
+CREATE TABLE options (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  content TEXT NOT NULL,
+  is_correct INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL
+);
+CREATE INDEX idx_options_question ON options(question_id);
+
+CREATE TABLE question_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  snapshot TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT 'edit',
+  created_at TEXT NOT NULL,
+  UNIQUE(question_id, version)
+);
+
+CREATE TABLE question_knowledge (
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  knowledge_point_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  PRIMARY KEY (question_id, knowledge_point_id)
+);
+
+CREATE TABLE question_personal_analysis (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE analysis_edits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_analysis_edits_question ON analysis_edits(question_id);
+
+CREATE TABLE annotations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  source TEXT NOT NULL DEFAULT 'personal',
+  block_id TEXT NOT NULL,
+  start_offset INTEGER NOT NULL,
+  end_offset INTEGER NOT NULL,
+  quote TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'yellow',
+  note TEXT NOT NULL DEFAULT '',
+  content_type TEXT NOT NULL DEFAULT 'knowledge',
+  study_requirement TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  analysis_version INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  orphan_reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_annotations_question ON annotations(question_id);
+
+CREATE TABLE practice_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
+  collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('full','mistakes','custom')),
+  title TEXT NOT NULL,
+  sequence_scope TEXT NOT NULL,
+  sequence_number INTEGER NOT NULL,
+  feedback TEXT NOT NULL CHECK(feedback IN ('per_question','whole_paper')),
+  question_order TEXT NOT NULL CHECK(question_order IN ('original','random')),
+  option_order TEXT NOT NULL CHECK(option_order IN ('original','random')),
+  question_type TEXT NOT NULL CHECK(question_type IN ('all','single','multi')),
+  scope TEXT NOT NULL,
+  scope_ref TEXT,
+  duration_minutes INTEGER,
+  status TEXT NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','completed','abandoned')),
+  is_graded INTEGER NOT NULL DEFAULT 0,
+  score REAL,
+  max_score REAL,
+  last_position INTEGER NOT NULL DEFAULT 1,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  last_tick_at TEXT,
+  running INTEGER NOT NULL DEFAULT 0,
+  last_question_id INTEGER,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  submitted_at TEXT,
+  submit_token TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  UNIQUE(sequence_scope, sequence_number)
+);
+CREATE INDEX idx_sessions_paper ON practice_sessions(paper_id);
+CREATE INDEX idx_sessions_status ON practice_sessions(status);
+
+CREATE TABLE practice_session_questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES practice_sessions(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  question_version_id INTEGER NOT NULL REFERENCES question_versions(id),
+  source_paper_id INTEGER NOT NULL,
+  source_paper_name TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  original_number INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  score REAL NOT NULL,
+  option_order TEXT NOT NULL,
+  answer TEXT,
+  draft TEXT,
+  draft_version INTEGER NOT NULL DEFAULT 0,
+  draft_updated_at TEXT,
+  submitted_at TEXT,
+  result TEXT,
+  missed TEXT,
+  extra TEXT,
+  answer_ms INTEGER NOT NULL DEFAULT 0,
+  analysis_ms INTEGER NOT NULL DEFAULT 0,
+  enter_count INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(session_id, position),
+  UNIQUE(session_id, question_id)
+);
+CREATE INDEX idx_psq_question ON practice_session_questions(question_id);
+
+CREATE TABLE practice_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES practice_sessions(id) ON DELETE CASCADE,
+  question_id INTEGER,
+  type TEXT NOT NULL,
+  at TEXT NOT NULL,
+  meta TEXT
+);
+CREATE INDEX idx_events_session ON practice_events(session_id);
+
+CREATE TABLE question_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES practice_sessions(id) ON DELETE CASCADE,
+  session_question_id INTEGER NOT NULL REFERENCES practice_session_questions(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  paper_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  question_version_id INTEGER NOT NULL,
+  answer TEXT NOT NULL,
+  correct TEXT NOT NULL,
+  result TEXT NOT NULL CHECK(result IN ('correct','wrong','unanswered')),
+  missed TEXT NOT NULL DEFAULT '[]',
+  extra TEXT NOT NULL DEFAULT '[]',
+  answered_at TEXT NOT NULL,
+  UNIQUE(session_id, question_id)
+);
+CREATE INDEX idx_attempts_question ON question_attempts(question_id);
+
+CREATE TABLE self_assessments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES practice_sessions(id) ON DELETE CASCADE,
+  session_question_id INTEGER NOT NULL REFERENCES practice_session_questions(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  level TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_self_sq ON self_assessments(session_question_id);
+
+CREATE TABLE mistake_notes (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE mistake_archives (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  archived_at TEXT NOT NULL
+);
+
+CREATE TABLE cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL CHECK(type IN ('qa','cloze','compare','trap')),
+  title TEXT NOT NULL DEFAULT '',
+  front TEXT NOT NULL DEFAULT '',
+  back TEXT NOT NULL DEFAULT '',
+  cloze_text TEXT NOT NULL DEFAULT '',
+  compare TEXT NOT NULL DEFAULT '[]',
+  trap TEXT,
+  source_question_id INTEGER REFERENCES questions(id) ON DELETE SET NULL,
+  source_annotation_id INTEGER,
+  source_analysis_version INTEGER,
+  source_kind TEXT NOT NULL DEFAULT 'manual',
+  edited INTEGER NOT NULL DEFAULT 0,
+  study_requirement TEXT,
+  content_type TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE card_knowledge (
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  knowledge_point_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  PRIMARY KEY (card_id, knowledge_point_id)
+);
+
+CREATE TABLE card_questions (
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  PRIMARY KEY (card_id, question_id)
+);
+
+CREATE TABLE card_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  rating TEXT NOT NULL CHECK(rating IN ('again','hard','good')),
+  reviewed_at TEXT NOT NULL,
+  next_due_at TEXT NOT NULL,
+  interval_days REAL NOT NULL,
+  prev_interval_days REAL
+);
+CREATE INDEX idx_reviews_card ON card_reviews(card_id);
+
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`,
+  },
+  {
+    version: 2,
+    name: 'collection-year',
+    sql: `
+ALTER TABLE collections ADD COLUMN year INTEGER NOT NULL DEFAULT 0;
+UPDATE collections SET year = CAST(strftime('%Y', 'now') AS INTEGER) WHERE year = 0;
+CREATE INDEX idx_collections_year ON collections(year);
+`,
+  },
+  {
+    version: 3,
+    name: 'source-provenance-guides-semantic-roles',
+    sql: `
+-- 2026 肖四题库加工：来源、校对状态、六类语义角色、选项分析、辅助讲解、知识单元、待核对清单
+
+ALTER TABLE questions ADD COLUMN exam_year INTEGER;
+ALTER TABLE questions ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE questions ADD COLUMN proofread_status TEXT NOT NULL DEFAULT 'manual';
+
+CREATE TABLE source_documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  filename TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  pdf_pages INTEGER NOT NULL,
+  exam_year INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE source_fragments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES source_documents(id) ON DELETE CASCADE,
+  question_id INTEGER REFERENCES questions(id) ON DELETE SET NULL,
+  role TEXT NOT NULL,
+  pdf_page INTEGER NOT NULL,
+  printed_page TEXT,
+  x REAL,
+  y REAL,
+  w REAL,
+  h REAL,
+  raw_ocr TEXT NOT NULL DEFAULT '',
+  corrected_text TEXT NOT NULL DEFAULT '',
+  occluded INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_fragments_question ON source_fragments(question_id);
+CREATE INDEX idx_fragments_doc_page ON source_fragments(document_id, pdf_page);
+
+CREATE TABLE question_source (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  exam_year INTEGER NOT NULL,
+  pdf_page_from INTEGER,
+  pdf_page_to INTEGER,
+  page_image TEXT,
+  stem_status TEXT NOT NULL DEFAULT 'ocr_draft',
+  options_status TEXT NOT NULL DEFAULT 'ocr_draft',
+  answer_status TEXT NOT NULL DEFAULT 'ocr_draft',
+  analysis_status TEXT NOT NULL DEFAULT 'ocr_draft',
+  guide_status TEXT NOT NULL DEFAULT 'none',
+  processing_type TEXT,
+  processing_subtypes TEXT NOT NULL DEFAULT '[]',
+  learn_mode TEXT,
+  editorial_note TEXT NOT NULL DEFAULT '',
+  proofread_by TEXT,
+  proofread_at TEXT,
+  occluded INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE answer_evidence (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  key_table_value TEXT NOT NULL,
+  key_table_page INTEGER NOT NULL,
+  key_table_source TEXT NOT NULL DEFAULT 'image_transcription',
+  box_value TEXT,
+  box_page INTEGER,
+  box_raw TEXT,
+  status TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT
+);
+
+CREATE TABLE option_analysis (
+  option_id INTEGER PRIMARY KEY REFERENCES options(id) ON DELETE CASCADE,
+  selected INTEGER NOT NULL DEFAULT 0,
+  content_judgement TEXT NOT NULL DEFAULT 'not_assessed',
+  reason_code TEXT NOT NULL DEFAULT 'unresolved',
+  evidence TEXT NOT NULL DEFAULT '',
+  minimal_fix TEXT NOT NULL DEFAULT '',
+  scope_note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE question_guides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  layer TEXT NOT NULL DEFAULT 'assisted',
+  content TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'draft',
+  evidence_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(question_id, layer)
+);
+
+CREATE TABLE guide_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guide_id INTEGER NOT NULL REFERENCES question_guides(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  status TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE knowledge_units (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  thesis TEXT NOT NULL,
+  conditions TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '综合',
+  learn_mode TEXT NOT NULL DEFAULT 'understand',
+  exam_year INTEGER NOT NULL,
+  verified_status TEXT NOT NULL DEFAULT 'draft',
+  source_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE question_units (
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  unit_id INTEGER NOT NULL REFERENCES knowledge_units(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL DEFAULT 'related',
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (question_id, unit_id)
+);
+
+CREATE TABLE card_units (
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  unit_id INTEGER NOT NULL REFERENCES knowledge_units(id) ON DELETE CASCADE,
+  PRIMARY KEY (card_id, unit_id)
+);
+
+CREATE TABLE content_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER REFERENCES questions(id) ON DELETE CASCADE,
+  field TEXT NOT NULL,
+  page INTEGER,
+  before TEXT NOT NULL DEFAULT '',
+  after TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_revisions_question ON content_revisions(question_id);
+
+CREATE TABLE quality_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'warning',
+  question_id INTEGER REFERENCES questions(id) ON DELETE CASCADE,
+  page INTEGER,
+  field TEXT,
+  evidence TEXT NOT NULL DEFAULT '',
+  suggestion TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  resolution TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX idx_issues_status ON quality_issues(status);
+
+ALTER TABLE annotations ADD COLUMN role TEXT NOT NULL DEFAULT 'core';
+ALTER TABLE annotations ADD COLUMN roles TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE annotations ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE annotations ADD COLUMN priority TEXT NOT NULL DEFAULT 'primary';
+ALTER TABLE annotations ADD COLUMN learn_mode TEXT;
+ALTER TABLE annotations ADD COLUMN layer TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE annotations ADD COLUMN author TEXT NOT NULL DEFAULT 'editor';
+
+-- 旧标注的内容类型映射到六类语义角色，保留 content_type 作为历史字段。
+UPDATE annotations SET role = CASE content_type
+  WHEN 'knowledge' THEN 'core'
+  WHEN 'confusion' THEN 'distinction'
+  WHEN 'wrong_option' THEN 'distinction'
+  WHEN 'supplement' THEN 'background'
+  ELSE 'core' END;
+
+ALTER TABLE cards ADD COLUMN review_status TEXT NOT NULL DEFAULT 'reviewed';
+ALTER TABLE cards ADD COLUMN source_guide_id INTEGER;
+ALTER TABLE cards ADD COLUMN layer TEXT NOT NULL DEFAULT 'default';
+
+CREATE INDEX idx_qa_reason ON option_analysis(reason_code);
+CREATE INDEX idx_units_subject ON knowledge_units(subject);
+`
+  },
+  {
+    version: 6,
+    name: 'question-source-proofread-status',
+    sql: `
+ALTER TABLE question_source ADD COLUMN proofread_status TEXT NOT NULL DEFAULT 'ocr_draft';
+UPDATE question_source SET proofread_status = COALESCE((SELECT q.proofread_status FROM questions q WHERE q.id = question_source.question_id), 'ocr_draft');
+CREATE INDEX IF NOT EXISTS idx_source_status ON question_source(proofread_status);
+`
+  },
+  {
+    version: 5,
+    name: 'content-revisions',
+    sql: `
+CREATE TABLE IF NOT EXISTS content_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER REFERENCES questions(id) ON DELETE CASCADE,
+  field TEXT NOT NULL,
+  page INTEGER,
+  before TEXT NOT NULL DEFAULT '',
+  after TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revisions_question ON content_revisions(question_id);
+`
+  },
+  {
+    version: 4,
+    name: 'annotation-color-blue',
+    sql: `
+UPDATE annotations SET color = 'blue' WHERE color = 'yellow';
+`,
+  },
+];
+
+export const LATEST_VERSION = migrations[migrations.length - 1].version;

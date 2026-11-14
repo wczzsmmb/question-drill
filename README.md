@@ -1,0 +1,275 @@
+# 考研政治刷题与背诵
+
+个人使用的考研政治练习 Web 应用：整卷重复练习、错题练习、完整作答历史、解析标注编辑、考点背诵和本地备份。界面为白色阅读界面，手机优先；桌面端保持约 760px 的居中单列，两侧留白。
+
+![首页](docs/screenshots/home-desktop.png)
+
+| 手机首页 | 手机答题 |
+| --- | --- |
+| ![手机首页](docs/screenshots/home-mobile.png) | ![手机答题](docs/screenshots/practice-mobile.png) |
+
+| 复盘 | 解析与来源 |
+| --- | --- |
+| ![复盘](docs/screenshots/result-desktop.png) | ![解析](docs/screenshots/analysis.png) |
+
+| 答题卡（手机抽屉） | 背诵 |
+| --- | --- |
+| ![答题卡](docs/screenshots/answer-card-mobile.png) | ![背诵](docs/screenshots/study-front.png) |
+
+## 题库数据状态
+
+当前数据库同时包含：
+
+- **2026 肖秀荣四套卷**：来自工作区中用户提供的扫描 PDF，已通过 `server/src/db/import-xiao4.ts` 导入 4 套卷、132 道选择题（每套 16 单选 + 17 多选，满分 50 分）。数据库保存了 PDF 页码、校对状态、答案证据、逐项分析、辅助讲解、知识单元和题目来源；可在“题库管理 → 题库校对台”和“待核对清单”查看。
+- **明确标注的演示题库**：肖秀荣八套卷（演示）第三套、肖秀荣四套卷（演示）第一套，共 66 道原创题，不是肖秀荣原题，也不是正式复习材料。界面和数据库均带 `is_demo` 与“演示”标识。
+
+OCR/录入内容并非天然等同于已校对原书。逐题、逐维度状态如下：
+
+| 状态 | 数量 | 含义 |
+| --- | ---: | --- |
+| `proofread` | 11 | 逐题对照过扫描页，题干、选项、答案、解析四维完成 |
+| `needs_review` | 1 | 1-20 解析被水印遮挡，缺字处只标出缺口，不猜补 |
+| `ocr_draft` | 120 | 结构检查和答案三路核对完成，题干/选项尚未逐字校对 |
+
+答案由“答案速查表 + 逐题答案框 + 分流索引”三路核对：119 题两路一致，4 题逐题答案框含可解释的 OCR 噪声，9 题逐题答案框无法辨认（取速查表并登记），0 题冲突。当前 11 条待核对问题在 `/review`：9 条答案框无法辨认、1 条水印遮挡、1 条解析归属已修复待确认。
+
+12 道代表题（1-2、1-3、1-7、1-20、1-21、2-2、2-19、2-23、3-6、3-24、4-5、4-31）已完成原文核对、辅助讲解、六类语义标注、逐项分析和 28 张知识卡；其余题不批量生成空话。完整记录见 `docs/2026-xiao4-verification.md`。
+
+正式题库导入命令（需要本地存在 `data/source/dataset.json`）：
+
+```bash
+npm -w server run import:xiao4
+```
+
+导入是幂等的：按试卷和原卷题号定位；已有作答、个人解析、个人标注和个人卡片不会被覆盖。详细信息见 `server/src/db/import-xiao4.ts` 和导入报告 `data/source/import-report.json`。
+
+## 技术栈
+
+- 前端：React 19、TypeScript、Vite、Tailwind CSS。
+- UI：shadcn/ui 风格组件（Radix UI primitives）、Lucide React 图标、Sonner 通知。
+- 后端：Node.js、TypeScript、Fastify 5。
+- 数据库：SQLite（better-sqlite3），WAL 模式，版本迁移。
+- 测试：Vitest（服务端）、Playwright（浏览器主流程）。
+
+前端按路由懒加载，首页初始 JS 约 78KB gzip；练习、结果、题库等页面按需加载。
+
+## 快速开始（开发）
+
+要求 Node.js 20+（本项目在 Node 24 验证）。
+
+```bash
+npm install
+npm run dev
+```
+
+- 前端：http://localhost:5173
+- 后端：http://localhost:8787
+- Vite 将 `/api` 代理到后端；空数据库会自动写入演示题库。
+
+如果 8787 端口被占用：
+
+```bash
+PORT=8899 npm run dev:api
+VITE_API_TARGET=http://localhost:8899 npm run dev:web
+```
+
+环境变量参考 `.env.example`。应用不自动加载 `.env`，请通过 shell 或进程管理器注入。
+
+## 生产构建与启动
+
+```bash
+npm run build
+PORT=8787 NODE_ENV=production npm start
+```
+
+生产模式下同一个端口提供页面、API、上传附件和 SPA 路由回退。构建产物为 `client/dist/`、`server/dist/index.js` 和 `server/dist/seed.js`。
+
+### 常用脚本
+
+```bash
+npm run typecheck     # 前后端 TypeScript 检查
+npm test              # 服务端测试（当前 20 项）
+npm run build         # 前端 + 后端生产构建
+npm start             # 生产启动（需先 build）
+npm run seed          # 空库时写入 66 道演示题
+npm run seed:reset    # 仅演示库可重置；检测到正式题库会拒绝，需显式 ALLOW_DESTRUCTIVE_SEED=1
+npm run import:xiao4  # 幂等导入 2026 肖四正式题库（需 data/source/dataset.json）
+npm run e2e           # Playwright 演示题库主流程检查（需先启动服务）
+npm run e2e:xiao4     # 2026 题库校对/练习/复盘专项检查（需先启动服务）
+```
+
+## 手机通过局域网访问
+
+1. 电脑和手机连接同一个 Wi-Fi。
+2. 启动服务（默认绑定 `0.0.0.0`）。
+3. 查看电脑局域网 IP：
+
+   ```bash
+   # macOS
+   ipconfig getifaddr en0
+   # Linux
+   hostname -I
+   ```
+
+4. 手机浏览器打开 `http://电脑IP:8787`（或实际端口）。
+5. 若打不开，检查系统防火墙、路由器 AP 隔离和端口占用。
+
+应用按单用户设计，没有账号、登录和权限校验；**请只在可信局域网使用，不要暴露到公网**。
+
+## 数据与迁移
+
+| 内容 | 默认位置 | 配置 |
+| --- | --- | --- |
+| 数据库 | `data/kaoyan.db` | `DATABASE_PATH` 或 `DATA_DIR` |
+| 附件 | `data/attachments/` | 跟随数据目录 |
+| 备份 | `data/backups/` | 跟随数据库目录 |
+| 导入数据/PDF 中间文件 | `data/source/` | 不参与构建，可单独归档 |
+
+- 建表和升级在 `server/src/db/migrations.ts` 中以版本号追加，启动时自动执行；已应用版本记录在 `schema_migrations`。
+- 已发布迁移不修改，只追加。
+- 数据库不在 `dist/` 中，构建不会覆盖数据。
+- `data/` 在 `.gitignore` 中，运行数据不会提交到源码。
+
+## 备份与恢复
+
+“设置 → 数据与备份”可以：
+
+- 通过 SQLite 在线备份接口创建一致性数据库快照，同时复制 `attachments/` 和 `manifest.json`。
+- 恢复前校验备份数据库完整性，并自动创建 `pre-restore-*` 备份。
+- 恢复时整体替换数据库和附件，并重新打开连接、执行迁移。
+
+备份目录可以直接复制归档。恢复会覆盖当前数据；恢复前请确认面板提示已阅读。
+
+## 界面与交互
+
+### 视觉系统
+
+- 页面外围 `#F8FAFC`，内容区白色 `#FFFFFF`；正文 `#18181B`，次级文字 `#52525B`，边框 `#E4E4E7`。
+- 主操作和选中状态使用蓝色 `#2563EB`，选中背景 `#EFF6FF`；红色仅用于错误/危险操作，绿色仅用于正确反馈。
+- 统一 8–12px 圆角；以间距和字重组织层级，减少阴影和嵌套边框。
+- 手机左右 16–20px；桌面 760px 居中。
+- 默认字号 18px，可调 14–24px，作用于题干、选项、解析和背诵卡片；选项和解析约 16–17px，行高约 1.7。
+
+### 答题页
+
+- 顶部完整套卷名称；题目信息压缩为“第 1/33 题 · 单选 · 1 分”；计时和暂停轻量展示。
+- 选项整行可点击，长文本自然撑开；选中为浅蓝底和蓝色字母，文字保持深色。
+- 提交后仅用边框、图标和“正确/错误”标签表达对错，不把整段文字染色。
+- 整卷评分必须点击“提交试卷”，逐题反馈必须点击“提交本题”；选择、切题、倒计时结束都不会自动提交。
+- 提交前 API 不返回答案、解析或历史自评。
+
+### 答题卡
+
+- 手机端为底部抽屉，桌面为居中弹窗。
+- 提交前区分当前题、已答、未答；提交后显示对错、所选答案、正确答案和自评。
+- 点击题号直接进入对应题目。
+- 对错用图标和文字表达；自评（理/侥/不）单独显示。
+
+### 复盘、解析与自评
+
+- 默认只显示核心高亮；可在“完整标注”查看全部语义标注，或切换“无标注”。
+- 辅助讲解、逐项分析、来源信息默认折叠，按需展开。
+- 个人解析与默认解析分开保存；“编辑解析”收在菜单中。
+- 选中文字后提供“加粗 / 高亮 / 批注 / 制作卡片”工具栏；手机端支持逐句选择。
+- 自评为“理解 / 侥幸 / 不会”，未评价时不默认选中；逐题反馈提交后出现，整卷提交后可在复盘和答题卡补充。
+
+### 试卷、记录与背诵
+
+- 首页按年份和题集选择，套卷列表显示练习次数和未完成进度；有进行中记录时显示“继续练习”和“重新练习”。
+- 记录按“第一次、第二次、第三次……”完整保留，不覆盖旧记录；整卷、错题、专项分别编号。
+- 错题页默认只显示客观答错题，可纳入“侥幸”“不会”“未答”；支持题集、试卷、考点、题型、错误次数和自评筛选。
+- 背诵页保留“全部 / 待复习 / 错题 / 反复错 / 侥幸 / 不会”入口，以及按题集、试卷、知识点筛选。
+- 四种卡片：问答、挖空、易混对比、易错选项；复习流程为显示正面 → 主动显示答案 → 不会 / 模糊 / 记住了。
+
+## 目录结构
+
+```text
+client/
+  src/
+    api/                 后端 API client 与 hooks
+    components/ui/       shadcn/ui 基础组件与统一表单/状态组件
+    components/          答题卡、解析、自评、布局、练习设置
+    pages/               试卷、答题、复盘、记录、错题、背诵、题库、设置、统计、来源校对
+    context/             设置与通知
+    lib/                 格式化、草稿队列、卡片工具
+server/
+  src/
+    db/                  连接、迁移、演示数据、2026 肖四导入、seed CLI
+    routes/              Fastify API
+    services/            判分/练习、错题、解析、标注、卡片、备份、来源
+    test/                Vitest 功能测试
+e2e/flow.js              Playwright 主流程检查
+docs/screenshots/        文档截图
+data/                    运行时数据库、附件、备份、导入中间文件（gitignore）
+```
+
+## 测试与已验证内容
+
+```bash
+npm run typecheck
+npm test
+```
+
+当前测试包含 20 项，覆盖判分、手动提交、答案不泄露、自评时机、随机选项 ID 判分、刷新保持、计时暂停/断线结算、历史编号、错题归档、解析重锚定、四种卡片、备份恢复、来源校对等。
+
+Playwright 在 1280×900、390×844 和 375×812 下实际走通：
+
+- 整卷评分：选卷 → 设置 → 选择选项 → 答题卡 → 未答确认 → 提交 → 复盘。
+- 逐题反馈：提交本题 → 显示解析和自评 → 完成 → 结果。
+- 本次错题练习、记录页、背诵揭示/评分、创建备份。
+- 375px 和 24px 大字号下无横向溢出，底栏不遮挡最后一个选项。
+- 手机答题卡为底部抽屉，桌面为居中弹窗；支持 Escape 关闭。
+
+运行 E2E：
+
+```bash
+npx playwright install chromium
+npm run build
+# 建议用独立数据目录，避免污染个人记录
+DATA_DIR=/tmp/kaoyan-e2e PORT=8899 NODE_ENV=production node server/dist/index.js
+# 另开终端
+E2E_BASE=http://localhost:8899 npm run e2e        # 演示题库主流程
+E2E_BASE=http://localhost:8899 npm run e2e:xiao4  # 2026 题库校对/练习/复盘
+```
+
+`e2e:xiao4` 实测：校对台 132 题、已校对筛选 11 题、题目页/解析页原图加载（1500×2123）、待核对 11 条、语义角色 6 类、整卷提交前无解析泄露、复盘页角色图例与辅助讲解可见、手机端无横向溢出。
+
+| 题库校对台 | 单题校对 |
+| --- | --- |
+| ![题库校对台](docs/screenshots/source-review.png) | ![单题校对](docs/screenshots/source-question.png) |
+
+| 待核对清单 | 六类角色标注 |
+| --- | --- |
+| ![待核对清单](docs/screenshots/review-queue.png) | ![六类角色](docs/screenshots/annotation-roles.png) |
+
+截图输出在 `e2e/artifacts/`。
+
+## 已知限制
+
+- 单用户应用，无账号、权限和云同步；跨设备依赖同一个后端。
+- 只自动评选择题；不包含分析题、主观题批改、拍照识别和 PDF/Word 页面上传。
+- 2026 肖四的 OCR/逐题来源与答案证据仍在校对中，部分页面有水印遮挡或待核对项；使用前请对照扫描页。
+- 选项随机后仍保留原始字母（顺序可能为 C、A、D、B），判分和复盘按选项 ID；这是为了准确还原历史。
+- 计时依赖客户端心跳和服务端时间戳；突发断线最多补计约 30 秒。
+- 背诵间隔为可调固定规则，不是 FSRS。
+- 恢复备份会整体替换当前数据库和附件；单进程内短暂关闭数据库连接。
+- 有作答历史的题目/试卷不能直接删除，避免破坏历史。
+- 解析为纯文本 + 段落/字符范围标注；大改解析后无法匹配的标注会进入待处理。
+- 工作区 `data/source/`、`tools/` 和扫描 PDF 属于原始资料/预处理产物，应用只以 SQLite 中的数据为准。
+
+## 主要 API
+
+- `GET /api/home`、`/api/collections`、`/api/papers/:id`
+- `POST /api/practice-sessions`、`GET /api/practice-sessions/:id`
+- `PATCH /api/practice-sessions/:id/draft`、`POST .../questions/:sqId/submit`
+- `POST .../submit-paper`、`.../complete`、`.../pause`、`.../resume`、`.../heartbeat`
+- `POST .../self-assessment`、`GET .../result`
+- `GET /api/records`、`/api/mistakes`、`/api/mistakes/question/:id/history`
+- `PATCH /api/questions/:id`、`POST /api/questions/:id/analysis`
+- `POST /api/questions/:id/annotations`、`PATCH /api/annotations/:id`
+- `GET /api/cards`、`POST /api/cards/:id/review`
+- `GET /api/settings`、`PUT /api/settings`、`GET /api/stats`
+- `GET /api/backups`、`POST /api/backups`、`POST /api/backups/:name/restore`
+- 来源校对：`/api/source/...`、`/api/issues/...`
+
+错误统一返回 `{ "error": { "code", "message", "details" } }`。

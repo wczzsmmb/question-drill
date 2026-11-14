@@ -1,0 +1,14 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch();
+const p = await b.newPage({ viewport: { width: 1280, height: 900 } });
+const errs=[]; p.on('pageerror',e=>errs.push(e.message));
+await p.goto('http://localhost:8790/cards', {waitUntil:'networkidle'}); await p.waitForTimeout(800);
+await p.screenshot({path:'e2e/artifacts/50-cards.png'});
+await p.goto('http://localhost:8790/papers/3', {waitUntil:'networkidle'}); await p.waitForTimeout(500);
+await p.getByRole('button', {name:/继续练习|重新练习|开始练习/}).first().click().catch(()=>{});
+await p.waitForTimeout(600);
+await p.screenshot({path:'e2e/artifacts/51-practice-setup.png'});
+await p.goto('http://localhost:8790/records', {waitUntil:'networkidle'}); await p.waitForTimeout(500);
+await p.screenshot({path:'e2e/artifacts/52-records.png'});
+console.log('errors',errs);
+await b.close();

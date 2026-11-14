@@ -1,0 +1,32 @@
+{
+  "name": "kaoyan-politics",
+  "private": true,
+  "version": "1.0.0",
+  "description": "个人考研政治刷题与背诵应用",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm -w server run dev",
+    "dev:web": "npm -w client run dev",
+    "build": "npm -w client run build && npm -w server run build",
+    "start": "npm -w server run start",
+    "test": "npm -w server run test",
+    "seed": "npm -w server run seed",
+    "e2e": "node e2e/flow.js",
+    "typecheck": "npm -w server run typecheck && npm -w client run typecheck",
+    "seed:reset": "npm -w server run seed -- --force",
+    "import:xiao4": "npm -w server run import:xiao4",
+    "screenshots": "node tools/screenshots.mjs",
+    "e2e:xiao4": "node e2e/xiao4.js"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "playwright": "^1.57.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

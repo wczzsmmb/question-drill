@@ -1,0 +1,30 @@
+/**
+ * 统一使用 lucide-react 线性图标。保留这些别名以免业务页面散落图标映射。
+ */
+export {
+  ChevronLeft as IconBack,
+  ChevronRight as IconChevron,
+  ChevronDown as IconChevronDown,
+  BookOpen as IconBook,
+  History as IconHistory,
+  TriangleAlert as IconMistake,
+  Layers as IconCards,
+  Settings as IconSettings,
+  Clock as IconClock,
+  Pause as IconPause,
+  Play as IconPlay,
+  LayoutGrid as IconGrid,
+  Check as IconCheck,
+  X as IconX,
+  Plus as IconPlus,
+  Search as IconSearch,
+  Tag as IconTag,
+  Pencil as IconEdit,
+  Trash2 as IconTrash,
+  Archive as IconArchive,
+  WifiOff as IconWifiOff,
+  RotateCcw as IconRefresh,
+  List as IconList,
+  Calendar as IconCalendar,
+  ChartNoAxesColumn as IconStats,
+} from 'lucide-react';
