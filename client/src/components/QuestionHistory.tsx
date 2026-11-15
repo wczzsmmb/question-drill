@@ -23,7 +23,7 @@ export function QuestionHistoryModal({
   );
 
   return (
-    <Modal open={open} onClose={onClose} title="历次作答" wide>
+    <Modal open={open} onClose={onClose} title="历次作答">
       {loading ? <LoadingState lines={5} /> : null}
       {error ? <ErrorState error={error} onRetry={reload} /> : null}
       {data ? (

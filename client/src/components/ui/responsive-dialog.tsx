@@ -12,11 +12,10 @@ interface ModalProps {
   title?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  wide?: boolean;
   className?: string;
 }
 
-export function Modal({ open, onClose, title, children, footer, wide, className }: ModalProps) {
+export function Modal({ open, onClose, title, children, footer, className }: ModalProps) {
   const isMobile = useIsMobile();
 
   if (isMobile) {
@@ -37,7 +36,7 @@ export function Modal({ open, onClose, title, children, footer, wide, className 
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className={cn(wide ? 'max-w-2xl' : 'max-w-phone', className)}>
+      <DialogContent className={cn('max-w-phone', className)}>
         <DialogHeader>
           <DialogTitle>{title ?? '选项'}</DialogTitle>
         </DialogHeader>

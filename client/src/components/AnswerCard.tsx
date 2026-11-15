@@ -48,7 +48,6 @@ export function AnswerCard({
       open={open}
       onClose={onClose}
       title="答题卡"
-      wide
       footer={
         <div className="flex w-full items-center justify-between gap-3">
           <span className="text-label tabular-nums text-muted-foreground">
