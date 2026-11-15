@@ -12,6 +12,8 @@ import {
   acknowledgeCardSource,
   buildCardDraft,
   cardStats,
+  cardProgress,
+  resetCardReviews,
   createCard,
   deleteCard,
   getCard,
@@ -52,6 +54,17 @@ const cardSchema = z.object({
   sourceKind: z.string().optional(),
   studyRequirement: z.enum(['memorize', 'understand', 'direct']).nullable().optional(),
   contentType: z.enum(['knowledge', 'confusion', 'wrong_option', 'supplement']).nullable().optional(),
+});
+
+const cardResetSchema = z.object({
+  type: z.string().optional(),
+  excludeTypes: z.array(z.string()).optional(),
+  studyRequirement: z.string().optional(),
+  knowledgePointId: z.number().nullish(),
+  paperId: z.number().nullish(),
+  collectionId: z.number().nullish(),
+  source: z.enum(['wrong', 'repeated', 'lucky', 'dontknow', 'due', 'unseen', 'reviewed']).nullish(),
+  search: z.string().optional(),
 });
 
 export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
@@ -107,6 +120,35 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.get('/cards/stats', () => cardStats(db()));
+
+  app.get('/cards/progress', (req) => {
+    const q = req.query as Record<string, string>;
+    return cardProgress(db(), {
+      type: q.type,
+      excludeTypes: q.excludeTypes ? q.excludeTypes.split(',').filter(Boolean) : undefined,
+      studyRequirement: q.studyRequirement,
+      knowledgePointId: num(q.knowledgePointId),
+      paperId: num(q.paperId),
+      collectionId: num(q.collectionId),
+      source: q.source as never,
+      search: q.search,
+    });
+  });
+
+  // 重置复习进度：只删 card_reviews，卡片本身与题目关联不动
+  app.post('/cards/reviews/reset', (req) => {
+    const body = parse(cardResetSchema, req.body ?? {});
+    return resetCardReviews(db(), {
+      type: body.type,
+      excludeTypes: body.excludeTypes,
+      studyRequirement: body.studyRequirement,
+      knowledgePointId: body.knowledgePointId ?? undefined,
+      paperId: body.paperId ?? undefined,
+      collectionId: body.collectionId ?? undefined,
+      source: (body.source ?? undefined) as never,
+      search: body.search,
+    });
+  });
 
   app.get('/cards/:id', (req) => {
     const id = requireNum((req.params as { id: string }).id, '卡片');

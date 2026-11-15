@@ -16,3 +16,6 @@ __pycache__/
 
 # 构建分析产物
 stats.html
+
+# 部署临时目录
+.deploy

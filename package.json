@@ -20,7 +20,8 @@
     "seed:reset": "npm -w server run seed -- --force",
     "import:xiao4": "npm -w server run import:xiao4",
     "screenshots": "node tools/screenshots.mjs",
-    "e2e:xiao4": "node e2e/xiao4.js"
+    "e2e:xiao4": "node e2e/xiao4.js",
+    "deploy": "bash tools/deploy.sh"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

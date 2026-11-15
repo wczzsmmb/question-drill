@@ -659,6 +659,14 @@ export interface Card {
   }[];
 }
 
+export interface CardProgress {
+  total: number;
+  unseen: number;
+  reviewed: number;
+  due: number;
+  ratings: { again: number; hard: number; good: number };
+}
+
 export interface CardDraft {
   type: CardType;
   title?: string;

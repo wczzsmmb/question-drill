@@ -413,6 +413,54 @@ export function reviewCard(db: DB, id: number, rating: CardRating) {
   };
 }
 
+export interface CardProgress {
+  total: number;
+  unseen: number;
+  reviewed: number;
+  due: number;
+  ratings: { again: number; hard: number; good: number };
+}
+
+/** 某筛选范围内的复习进度：未复习 / 已复习 / 到期，以及最近一次评级的分布 */
+export function cardProgress(db: DB, filter: CardFilter): CardProgress {
+  const { sql, params } = cardWhere(filter);
+  const row = db
+    .prepare(
+      `WITH last AS (
+         SELECT r.card_id, r.rating, r.next_due_at
+         FROM card_reviews r
+         JOIN (SELECT card_id, MAX(id) AS mid FROM card_reviews GROUP BY card_id) m ON m.mid = r.id
+       )
+       SELECT COUNT(*) AS total,
+         SUM(CASE WHEN l.card_id IS NULL THEN 1 ELSE 0 END) AS unseen,
+         SUM(CASE WHEN l.card_id IS NOT NULL THEN 1 ELSE 0 END) AS reviewed,
+         SUM(CASE WHEN l.card_id IS NOT NULL AND l.next_due_at <= ? THEN 1 ELSE 0 END) AS due,
+         SUM(CASE WHEN l.rating = 'again' THEN 1 ELSE 0 END) AS again,
+         SUM(CASE WHEN l.rating = 'hard' THEN 1 ELSE 0 END) AS hard,
+         SUM(CASE WHEN l.rating = 'good' THEN 1 ELSE 0 END) AS good
+       FROM cards c LEFT JOIN last l ON l.card_id = c.id
+       ${sql}`,
+    )
+    .get(nowIso(), ...params) as Record<string, number | null>;
+  const n = (key: string) => Number(row[key] ?? 0);
+  return {
+    total: n('total'),
+    unseen: n('unseen'),
+    reviewed: n('reviewed'),
+    due: n('due'),
+    ratings: { again: n('again'), hard: n('hard'), good: n('good') },
+  };
+}
+
+/** 清空某筛选范围内的复习记录（卡片内容不动），返回清掉的条数 */
+export function resetCardReviews(db: DB, filter: CardFilter): { cleared: number } {
+  const { sql, params } = cardWhere(filter);
+  const info = db
+    .prepare(`DELETE FROM card_reviews WHERE card_id IN (SELECT c.id FROM cards c ${sql})`)
+    .run(...params);
+  return { cleared: info.changes };
+}
+
 export function cardStats(db: DB) {
   const total = (db.prepare('SELECT COUNT(*) AS n FROM cards').get() as { n: number }).n;
   const due = (

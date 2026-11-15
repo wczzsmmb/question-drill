@@ -8,13 +8,14 @@ import { Button } from '../components/ui/button';
 import { Input, Select } from '../components/ui/form-controls';
 import { Pagination } from '../components/ui/pagination';
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/states';
-import { Modal } from '../components/ui/responsive-dialog';
+import { ConfirmDialog, Modal } from '../components/ui/responsive-dialog';
 import { Switch } from '../components/ui/switch';
 import { cardPreview } from '../lib/cards';
 import { plainText } from '../components/RichText';
 import { cn } from '../lib/cn';
 import {
   type Card,
+  type CardProgress,
   type CollectionSummary,
   type KnowledgePoint,
   type PaperSummary,
@@ -69,6 +70,13 @@ export default function CardsPage() {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [studyOpen, setStudyOpen] = useState(false);
+  const [progress, setProgress] = useState<CardProgress | null>(null);
+  const [progressError, setProgressError] = useState(false);
+  const [progressToken, setProgressToken] = useState(0);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetCleared, setResetCleared] = useState<number | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
   const savedConfig = readStudyConfig();
   const [groupSize, setGroupSize] = useState(savedConfig.groupSize);
   const [shuffle, setShuffle] = useState(savedConfig.shuffle);
@@ -140,7 +148,60 @@ export default function CardsPage() {
     return () => {
       alive = false;
     };
-  }, [source, type, requirement, collectionId, paperId, kpId, search, page]);
+  }, [source, type, requirement, collectionId, paperId, kpId, search, page, refreshToken]);
+
+  // 同一个筛选范围的复习进度：只在打开设置面板时拉
+  useEffect(() => {
+    if (!studyOpen) return;
+    let alive = true;
+    api
+      .get<CardProgress>(
+        `/cards/progress${qs({
+          source: source === 'all' ? undefined : source,
+          type: type === 'all' ? undefined : type,
+          excludeTypes: 'compare,trap',
+          studyRequirement: requirement === 'all' ? undefined : requirement,
+          collectionId: collectionId || undefined,
+          paperId: paperId || undefined,
+          knowledgePointId: kpId || undefined,
+          search: search || undefined,
+        })}`,
+      )
+      .then((result) => {
+        if (!alive) return;
+        setProgress(result);
+        setProgressError(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setProgress(null);
+        setProgressError(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [studyOpen, source, type, requirement, collectionId, paperId, kpId, search, refreshToken, progressToken]);
+
+  async function doReset() {
+    setResetting(true);
+    try {
+      const result = await api.post<{ cleared: number }>('/cards/reviews/reset', {
+        type: type === 'all' ? undefined : type,
+        excludeTypes: ['compare', 'trap'],
+        studyRequirement: requirement === 'all' ? undefined : requirement,
+        collectionId: collectionId ? Number(collectionId) : undefined,
+        paperId: paperId ? Number(paperId) : undefined,
+        knowledgePointId: kpId ? Number(kpId) : undefined,
+        source: source === 'all' ? undefined : source,
+        search: search || undefined,
+      });
+      setResetCleared(result.cleared);
+      setConfirmReset(false);
+      setRefreshToken((value) => value + 1);
+    } finally {
+      setResetting(false);
+    }
+  }
 
   const query = qs({
     type: type === 'all' ? undefined : type,
@@ -271,7 +332,11 @@ export default function CardsPage() {
           <Button
             variant="secondary"
             className="h-11 w-20 shrink-0 text-label"
-            onClick={() => setStudyOpen(true)}
+            onClick={() => {
+              setStudyOpen(true);
+              setConfirmReset(false);
+              setResetCleared(null);
+            }}
             disabled={total === 0}
           >
             配置
@@ -345,9 +410,79 @@ export default function CardsPage() {
           <Row label="直接出答案">
             <Switch checked={autoReveal} onCheckedChange={setAutoReveal} />
           </Row>
+
+          <div className="border-t border-border pt-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-label font-medium text-foreground">复习进度</span>
+              <span className="text-meta tabular-nums text-muted-foreground">共 {progress?.total ?? total} 张</span>
+            </div>
+            {progressError ? (
+              <p className="mt-1 text-meta text-destructive">
+                复习进度读取失败
+                <button
+                  type="button"
+                  onClick={() => setProgressToken((value) => value + 1)}
+                  className="ml-1.5 underline underline-offset-2"
+                >
+                  重试
+                </button>
+              </p>
+            ) : null}
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <Stat label="未复习" value={progress?.unseen} />
+              <Stat label="已复习" value={progress?.reviewed} />
+            </div>
+            <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+              <Stat label="不会" value={progress?.ratings.again} />
+              <Stat label="模糊" value={progress?.ratings.hard} />
+              <Stat label="掌握" value={progress?.ratings.good} />
+            </div>
+            {resetCleared !== null ? (
+              <p className="mt-1.5 text-meta tabular-nums text-muted-foreground">已清空 {resetCleared} 条复习记录</p>
+            ) : null}
+            <div className="mt-2 flex items-center justify-between gap-3 border-t border-border pt-2.5">
+              <div className="min-w-0 text-label text-foreground">重置复习进度</div>
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={!progress || progress.reviewed === 0}
+                onClick={() => {
+                  setResetCleared(null);
+                  setConfirmReset(true);
+                }}
+              >
+                重置
+              </Button>
+            </div>
+          </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="重置复习进度"
+        message={
+          <>
+            会清空当前范围内 <strong className="text-foreground">{progress?.reviewed ?? 0}</strong> 张卡的复习记录，
+            这些卡回到“未复习”。卡片内容、知识点和题目关联不受影响。
+          </>
+        }
+        confirmLabel="重置"
+        danger
+        busy={resetting}
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={() => void doReset()}
+      />
     </PageShell>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number | undefined }) {
+  return (
+    <div className="rounded-lg border border-border bg-muted/40 px-2 py-1.5 text-center">
+      <div className="text-body font-semibold tabular-nums text-foreground">{value ?? '—'}</div>
+      <div className="text-meta text-muted-foreground">{label}</div>
+    </div>
   );
 }
 

@@ -314,9 +314,6 @@ export default function StudyPage() {
           不会 {tally.again} · 模糊 {tally.hard} · 掌握 {tally.good}
         </p>
         <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">本组 {reviewed} / {cards.length}</p>
-        {reviewed < cards.length ? (
-          <p className="mt-1 text-meta text-muted-foreground">没点评级的卡片会留在下一组</p>
-        ) : null}
         <div className="mt-5 flex gap-2">
           <Button asChild variant="secondary">
             <Link to="/cards">返回知识点</Link>
@@ -347,8 +344,21 @@ export default function StudyPage() {
     </div>
   );
 
+  // 背面顶部保留题干：题目居中，答案靠左
+  const backTitle =
+    card.type === 'cloze'
+      ? ''
+      : card.type === 'trap' && card.trap?.statement
+        ? `“${card.trap.statement}”`
+        : question;
+
   const backFace = (
     <div className="flex w-full flex-col items-center gap-3">
+      {backTitle ? (
+        <p className="reading-sm w-full whitespace-pre-wrap border-b border-border pb-2.5 text-center text-muted-foreground">
+          {richText(backTitle)}
+        </p>
+      ) : null}
       {card.type === 'qa' && answerRest ? (
         <>
           <p className="reading reading-strong w-full whitespace-pre-wrap text-center text-[calc(var(--reading-size)+1px)] text-foreground">

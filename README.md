@@ -98,6 +98,54 @@ npm run e2e           # Playwright 演示题库主流程检查（需先启动服
 npm run e2e:xiao4     # 2026 题库校对/练习/复盘专项检查（需先启动服务）
 ```
 
+## 部署到服务器（阿里云）
+
+线上地址：<https://shuati.wczzs.cn>（http 会 301 到 https）
+
+```bash
+npm run deploy                  # 只更新代码（不动数据）
+npm run deploy -- --with-data   # 代码 + 用本地库覆盖服务器库（谨慎）
+npm run deploy -- --db-only     # 只换数据库，不动代码
+```
+
+脚本：`tools/deploy.sh`。默认参数（可用环境变量覆盖：`DEPLOY_HOST` / `DEPLOY_SITE` / `DEPLOY_DIR` / `DEPLOY_PORT` / `DEPLOY_NODE_PREFIX`）：
+
+| 项 | 值 |
+| --- | --- |
+| ssh | `aliyun`（免密公钥） |
+| 目录 | `/www/wwwroot/shuati.wczzs.cn/app` |
+| 进程 | pm2 `shuati`，`ecosystem.config.cjs`，Node 22 |
+| 端口 | `127.0.0.1:8790`（只监听本机，由 nginx 转发） |
+| 数据 | `/www/wwwroot/shuati.wczzs.cn/app/data`（sqlite + 附件 + 备份） |
+| 站点 | `/www/server/panel/vhost/nginx/shuati.wczzs.cn.conf` |
+| 证书 | `/www/server/panel/vhost/cert/shuati.wczzs.cn/`（Let's Encrypt，ECC） |
+
+发布包分两个，互不混：
+
+- `代码包`：只有 `client/dist` + `server/dist/index.js` + `package.json` + `ecosystem.config.cjs`，约 0.8 MB，**不含 node_modules、不含数据库**。node_modules 在服务器上用 `npm install --omit=dev` 自己装（只有 `better-sqlite3`）。
+- `数据库包`：只有 `data/kaoyan.db` + 附件目录，约 1.9 MB，单独一个 tar；只在首次部署 / `--with-data` / `--db-only` 时上传。
+
+说明：
+
+- 首次部署会把本地 `data/kaoyan.db` 当快照传上去；之后重部署默认保留服务器数据，不会覆盖。
+- 服务器上的数据与本地互不同步，两头都会写的话以一边为准。
+- 宝塔面板里若改过该站点设置，面板可能覆盖 vhost 里的反向代理；再跑一次 `npm run deploy` 会自动补回来（旧文件留 `.bak-时间`）。
+- HTTPS 用 acme.sh 签的 Let's Encrypt 证书（不用面板那套，因为站点是 Node 反代）：
+
+  ```bash
+  # 首次签发（webroot 校验，不用停服务）
+  ssh aliyun '~/.acme.sh/acme.sh --issue -d shuati.wczzs.cn \\
+    -w /www/wwwroot/shuati.wczzs.cn/app/client/dist --server letsencrypt --keylength ec-256'
+  ssh aliyun 'mkdir -p /www/server/panel/vhost/cert/shuati.wczzs.cn && ~/.acme.sh/acme.sh --install-cert \\
+    -d shuati.wczzs.cn --ecc \\
+    --key-file /www/server/panel/vhost/cert/shuati.wczzs.cn/privkey.pem \\
+    --fullchain-file /www/server/panel/vhost/cert/shuati.wczzs.cn/fullchain.pem \\
+    --reloadcmd "nginx -t >/dev/null 2>&1 && nginx -s reload"'
+  npm run deploy   # 证书就位后，部署脚本会把 443 与 80 → 443 跳转写进 vhost
+  ```
+
+  续期由 acme.sh 自己的 crontab 完成（每 6 小时检查，到期前 30 天自动换，换完自动 reload nginx）。`/www/server/panel/vhost/cert/shuati.wczzs.cn/` 只是存放位置，宝塔面板的 SSL 页面不会接管这张证书。
+
 ## 手机通过局域网访问
 
 1. 电脑和手机连接同一个 Wi-Fi。
@@ -179,6 +227,7 @@ npm run e2e:xiao4     # 2026 题库校对/练习/复盘专项检查（需先启�
 - 记录按“第一次、第二次、第三次……”完整保留，不覆盖旧记录；整卷、错题、专项分别编号。
 - 错题页默认只显示客观答错题，可纳入“侥幸”“不会”“未答”；支持题集、试卷、考点、题型、错误次数和自评筛选。
 - 背诵页保留“全部 / 待复习 / 错题 / 反复错 / 侥幸 / 不会”入口，以及按题集、试卷、知识点筛选；另有“未复习 / 已复习”可筛。
+- “配置”面板显示当前范围的复习进度：未复习 / 已复习 / 已到期，以及最近评级的不会·模糊·掌握分布；可一键重置复习进度（只删复习记录，卡片内容不动）。
 - 背诵取卡按“最久没复习 → 没复习过”轮转（同一批卡每刷一次即沉到队尾），所以每次“开始背诵/再来一组”都是新的一批，不会反复停在最前面那几张；“全部”与“随机顺序”会分页拉完整个范围，不受单页上限限制。
 - 四种卡片：问答、挖空、易混对比、易错选项；复习流程为显示正面 → 主动显示答案 → 不会 / 模糊 / 记住了。
 
