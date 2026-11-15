@@ -20,12 +20,12 @@
     --muted-foreground: 240 4% 44%;
     --accent: 245 40% 97%;
     --accent-foreground: 245 42% 45%;
-    --destructive: 355 62% 46%;
+    --destructive: 0 78% 52%;
     --destructive-foreground: 0 0% 100%;
-    --destructive-soft: 355 80% 97%;
-    --success: 158 55% 30%;
+    --destructive-soft: 0 86% 97%;
+    --success: 160 92% 30%;
     --success-foreground: 0 0% 100%;
-    --success-soft: 155 55% 96%;
+    --success-soft: 152 66% 95%;
     --border: 240 7% 90%;
     --input: 240 7% 87%;
     --ring: 245 42% 51%;
@@ -35,9 +35,19 @@
 
     --radius: 0.5rem;
     --reading-size: 18px;
+    --reading-weight: 400;
+    --reading-strong: 600;
+    --reading-leading: 1.72;
+    --reading-tracking: 0em;
+    --reading-font-family: 'Songti SC', 'STSong', 'SimSun', '宋体', 'Noto Serif SC', 'Source Han Serif SC', serif;
 
     --shadow-soft: 0 1px 2px rgb(20 20 25 / 0.04), 0 1px 3px rgb(20 20 25 / 0.03);
     --shadow-pop: 0 8px 28px -10px rgb(20 20 25 / 0.18), 0 2px 6px rgb(20 20 25 / 0.05);
+  }
+
+  html {
+    /* 预留滚动条槽位：弹窗锁滚动时页面宽度不变，固定底栏和内容不会横向跳 */
+    scrollbar-gutter: stable both-edges;
   }
 
   * {
@@ -46,6 +56,7 @@
 
   html {
     -webkit-text-size-adjust: 100%;
+    touch-action: pan-y;
   }
 
   body {
@@ -80,7 +91,7 @@
 
   @media (min-width: 640px) {
     .app-bg {
-      padding: 32px 24px 48px;
+      padding: 24px 16px 56px;
     }
   }
 
@@ -88,8 +99,14 @@
     @apply relative mx-auto w-full max-w-shell bg-card;
   }
 
+  /* 应用外框：手机比例的一条竖栏，不再是一张大白卡 */
   .app-shell-raised {
-    @apply relative mx-auto w-full max-w-wide bg-card sm:rounded-xl sm:border sm:border-border sm:shadow-soft;
+    @apply relative mx-auto min-h-dvh w-full max-w-phone;
+  }
+
+  /* 小容器：一屏由若干张这样的白卡拼起来 */
+  .app-card {
+    @apply rounded-2xl bg-card p-3.5 shadow-[0_1px_2px_rgb(20_20_25/0.04),0_10px_30px_-22px_rgb(20_20_25/0.45)];
   }
 
   .page-shell {
@@ -122,20 +139,48 @@
   }
 
   .reading {
+    font-family: var(--reading-font-family);
     font-size: var(--reading-size);
-    line-height: 1.72;
-    letter-spacing: 0.002em;
+    font-weight: var(--reading-weight);
+    line-height: var(--reading-leading);
+    letter-spacing: var(--reading-tracking);
+  }
+
+  /* 卡片里的强调句：跟着字重设置一起加粗 */
+  .reading-strong {
+    font-weight: var(--reading-strong);
+  }
+
+  /* 题干：跟随字号、字体、字重设置 */
+  .reading-question {
+    font-family: var(--reading-font-family);
+    font-size: var(--reading-size);
+    font-weight: var(--reading-weight);
+    line-height: calc(var(--reading-leading) * 0.94);
+    letter-spacing: var(--reading-tracking);
+  }
+
+  .reading-option {
+    font-family: var(--reading-font-family);
+    font-size: clamp(14px, calc(var(--reading-size) - 3px), 18px);
+    font-weight: var(--reading-weight);
+    line-height: calc(var(--reading-leading) * 0.9);
+    letter-spacing: var(--reading-tracking);
   }
 
   .reading-sm {
+    font-family: var(--reading-font-family);
     font-size: calc(var(--reading-size) - 1px);
-    line-height: 1.65;
+    font-weight: var(--reading-weight);
+    line-height: var(--reading-leading);
+    letter-spacing: var(--reading-tracking);
   }
 
   .analysis-block {
+    font-family: var(--reading-font-family);
     font-size: calc(var(--reading-size) - 2px);
-    line-height: 1.78;
-    letter-spacing: 0;
+    line-height: var(--reading-leading);
+    letter-spacing: var(--reading-tracking);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -251,6 +296,18 @@
   .scroll-thin {
     scrollbar-width: thin;
     scrollbar-color: #d4d4d8 transparent;
+  }
+
+  /* 不占位的滚动：隐藏原生滚动条，由 OverlayScroll 画一条浮在内容上的细条 */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
   }
 }
 

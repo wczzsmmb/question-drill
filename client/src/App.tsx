@@ -1,32 +1,66 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Route, Routes, useLocation, Link } from 'react-router-dom';
 import { OfflineBanner } from './components/Layout';
+import { NoticeHost } from './components/Notice';
+import { SettingsHost } from './components/SettingsHost';
 import { lazy, Suspense } from 'react';
 import { LoadingState } from './components/ui/states';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
-const PaperPage = lazy(() => import('./pages/PaperPage'));
 const PracticePage = lazy(() => import('./pages/PracticePage'));
 const RecordsPage = lazy(() => import('./pages/RecordsPage'));
 const ResultPage = lazy(() => import('./pages/ResultPage'));
 const MistakesPage = lazy(() => import('./pages/MistakesPage'));
+const QuestionPage = lazy(() => import('./pages/QuestionPage'));
 const CardsPage = lazy(() => import('./pages/CardsPage'));
 const StudyPage = lazy(() => import('./pages/StudyPage'));
 const CardEditorPage = lazy(() => import('./pages/CardEditorPage'));
-const AdminPage = lazy(() => import('./pages/AdminPage'));
-const AdminPaperPage = lazy(() => import('./pages/AdminPaperPage'));
-const AdminQuestionPage = lazy(() => import('./pages/AdminQuestionPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
-const StatsPage = lazy(() => import('./pages/StatsPage'));
-const SourceReviewPage = lazy(() => import('./pages/SourceReviewPage'));
-const SourceQuestionPage = lazy(() => import('./pages/SourceQuestionPage'));
-const ReviewQueuePage = lazy(() => import('./pages/ReviewQueuePage'));
 
+/** 滚动位置按路径记住：回到同一页面时原地恢复，不会跳回最上面 */
 function ScrollToTop() {
   const location = useLocation();
+  const path = location.pathname;
+
   useEffect(() => {
-    if (!location.hash) window.scrollTo({ top: 0 });
-  }, [location.pathname]);
+    if (location.hash) return;
+    const key = `kaoyan.scroll.${path}`;
+    const saved = sessionStorage.getItem(key);
+    if (saved !== null) {
+      const y = Number(saved) || 0;
+      const restore = () => window.scrollTo({ top: y });
+      requestAnimationFrame(restore);
+      window.setTimeout(restore, 120);
+      window.setTimeout(restore, 400);
+    } else {
+      window.scrollTo({ top: 0 });
+    }
+
+    let timer = 0;
+    const saveNow = () => {
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = 0;
+      }
+      sessionStorage.setItem(key, String(window.scrollY));
+    };
+    const schedule = () => {
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        sessionStorage.setItem(key, String(window.scrollY));
+      }, 250);
+    };
+    document.addEventListener('click', saveNow, true);
+    window.addEventListener('scroll', schedule, { passive: true });
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('click', saveNow, true);
+      window.removeEventListener('scroll', schedule);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path]);
+
   return null;
 }
 
@@ -50,27 +84,22 @@ export default function App() {
     <>
       <ScrollToTop />
       <OfflineBanner />
+      <NoticeHost />
+      <SettingsHost />
       <Suspense fallback={<main className="mx-auto w-full max-w-reading px-4 py-4 sm:px-6"><LoadingState lines={5} /></main>}>
       <Routes>
         <Route path="/" element={<HomePage />} />
-        <Route path="/papers/:id" element={<PaperPage />} />
         <Route path="/practice/:id" element={<PracticePage />} />
         <Route path="/records" element={<RecordsPage />} />
         <Route path="/records/:id" element={<ResultPage />} />
         <Route path="/mistakes" element={<MistakesPage />} />
+        <Route path="/questions/:id" element={<QuestionPage />} />
         <Route path="/cards" element={<CardsPage />} />
         <Route path="/cards/new" element={<CardEditorPage />} />
         <Route path="/cards/:id/edit" element={<CardEditorPage />} />
         <Route path="/study" element={<StudyPage />} />
         <Route path="/study/:id" element={<StudyPage />} />
-        <Route path="/admin" element={<AdminPage />} />
-        <Route path="/admin/papers/:id" element={<AdminPaperPage />} />
-        <Route path="/admin/questions/:id" element={<AdminQuestionPage />} />
-        <Route path="/admin/source" element={<SourceReviewPage />} />
-        <Route path="/admin/source/:id" element={<SourceQuestionPage />} />
-        <Route path="/review" element={<ReviewQueuePage />} />
         <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/stats" element={<StatsPage />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
       </Suspense>

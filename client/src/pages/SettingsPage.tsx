@@ -1,28 +1,43 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
-import { ChevronRight, HardDriveDownload } from 'lucide-react';
+import { HardDriveDownload } from 'lucide-react';
 import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/form-controls';
+import { DatePicker } from '../components/ui/date-picker';
+import { LetterSpacingControl, LineHeightControl } from '../components/ReadingSpacing';
 import { ConfirmDialog, Modal } from '../components/ui/responsive-dialog';
 import { Switch } from '../components/ui/switch';
 import { Textarea } from '../components/ui/textarea';
 import { ErrorState } from '../components/ui/states';
-import { useSettings } from '../context/SettingsContext';
+import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import type { BackupManifest } from '../types';
 import { fmtDateTime } from '../lib/format';
+import {
+  headerTargetKind,
+  resolveHeaderDisplay,
+  suggestExamDate,
+  type HeaderMode,
+  type HeaderTargetKind,
+} from '../lib/headerDisplay';
+import { useNow } from '../hooks/use-now';
+import { cn } from '../lib/cn';
+import { playConfirm, setSoundEnabled } from '../lib/sfx';
 
-export default function SettingsPage() {
-  const { settings, update, setFontSize } = useSettings();
+const FONT_PRESETS = [
+  { label: '小', size: 16 },
+  { label: '标准', size: 18 },
+  { label: '大', size: 20 },
+  { label: '特大', size: 22 },
+];
+
+const TIMER_PRESETS = [20, 25, 30, 40];
+
+export function SettingsContent({ compact = false }: { compact?: boolean }) {
+  const { settings, update, setFontSize, readingFont, readingBold, setReadingFont, setReadingBold } = useSettings();
   const { show } = useToast();
-  const [timer, setTimer] = useState(settings.timerMinutes);
-  const [again, setAgain] = useState(String(settings.reviewIntervals.again));
-  const [hard, setHard] = useState(String(settings.reviewIntervals.hard));
-  const [good, setGood] = useState(settings.reviewIntervals.good.join(', '));
-  const [savingRule, setSavingRule] = useState(false);
   const [backups, setBackups] = useState<BackupManifest[]>([]);
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState<Error | null>(null);
@@ -31,15 +46,39 @@ export default function SettingsPage() {
   const [deleteTarget, setDeleteTarget] = useState<BackupManifest | null>(null);
   const [note, setNote] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
-
-  const health = useAsync<{ ok: boolean; database: string; tables: { n: number }; integrity: string[] }>(() => api.get('/health'));
+  const [headerMode, setHeaderMode] = useState<HeaderMode>(settings.headerMode);
+  const [headerText, setHeaderText] = useState(settings.headerText);
+  const [headerLabel, setHeaderLabel] = useState(settings.headerLabel);
+  const [headerDoneText, setHeaderDoneText] = useState(settings.headerDoneText);
+  const [targetKind, setTargetKind] = useState<HeaderTargetKind>(() => headerTargetKind(settings.headerTarget));
+  const [targetDate, setTargetDate] = useState(() =>
+    /^\d{4}-\d{2}-\d{2}/.test(settings.headerTarget) ? settings.headerTarget.slice(0, 10) : '',
+  );
+  const [targetTime, setTargetTime] = useState(() => {
+    const matched = /(\d{2}:\d{2})$/.exec(settings.headerTarget);
+    return matched ? matched[1] : '';
+  });
+  const [savingHeader, setSavingHeader] = useState(false);
+  const previewNow = useNow();
 
   useEffect(() => {
-    setTimer(settings.timerMinutes);
-    setAgain(String(settings.reviewIntervals.again));
-    setHard(String(settings.reviewIntervals.hard));
-    setGood(settings.reviewIntervals.good.join(', '));
-  }, [settings]);
+    setHeaderMode(settings.headerMode);
+    setHeaderText(settings.headerText);
+    setHeaderLabel(settings.headerLabel);
+    setHeaderDoneText(settings.headerDoneText);
+    setTargetKind(headerTargetKind(settings.headerTarget));
+    setTargetDate(/^\d{4}-\d{2}-\d{2}/.test(settings.headerTarget) ? settings.headerTarget.slice(0, 10) : '');
+    const matched = /(\d{2}:\d{2})$/.exec(settings.headerTarget);
+    setTargetTime(matched ? matched[1] : '');
+  }, [
+    settings.headerMode,
+    settings.headerText,
+    settings.headerLabel,
+    settings.headerTarget,
+    settings.headerDoneText,
+  ]);
+
+  const health = useAsync<{ ok: boolean; database: string; tables: { n: number }; integrity: string[] }>(() => api.get('/health'));
 
   async function loadBackups() {
     setBackupLoading(true);
@@ -57,33 +96,53 @@ export default function SettingsPage() {
     void loadBackups();
   }, []);
 
-  async function saveTimer() {
+  async function saveTimer(minutes: number) {
     try {
-      await update({ timerMinutes: Math.min(600, Math.max(1, Number(timer))) });
+      await update({ timerMinutes: minutes });
       show('已保存', 'success');
     } catch (err) {
       show((err as Error).message, 'error');
     }
   }
 
-  async function saveReviewRule() {
-    setSavingRule(true);
+  async function saveHeader() {
+    const target = (targetKind === 'time' ? targetTime : `${targetDate}${targetTime ? `T${targetTime}` : ''}`).trim();
+    if (headerMode === 'countdown') {
+      if (targetKind === 'date' && !targetDate) {
+        show('请先选择目标日期', 'error');
+        return;
+      }
+      if (targetKind === 'time' && !targetTime) {
+        show('请先设置每日时刻', 'error');
+        return;
+      }
+    }
+    if (headerMode === 'custom' && !headerText.trim()) {
+      show('请先填写自定义内容', 'error');
+      return;
+    }
+    setSavingHeader(true);
     try {
-      const goodDays = good.split(/[,，\s]+/).map(Number).filter((value) => Number.isFinite(value) && value > 0);
       await update({
-        reviewIntervals: {
-          again: Math.max(0.01, Number(again) || 1),
-          hard: Math.max(0.01, Number(hard) || 3),
-          good: goodDays.length ? goodDays : [1, 3, 7, 15, 30, 60],
-        },
+        headerMode,
+        headerText: headerText.trim(),
+        headerLabel: headerLabel.trim(),
+        headerDoneText: headerDoneText.trim() || '已结束',
+        headerTarget: target,
       });
       show('已保存', 'success');
     } catch (err) {
       show((err as Error).message, 'error');
     } finally {
-      setSavingRule(false);
+      setSavingHeader(false);
     }
   }
+
+  const draftTarget = targetKind === 'time' ? targetTime : `${targetDate}${targetTime ? `T${targetTime}` : ''}`;
+  const headerPreview = resolveHeaderDisplay(
+    { headerMode, headerText, headerLabel, headerTarget: draftTarget, headerDoneText },
+    previewNow,
+  );
 
   async function createBackup() {
     setBackupBusy(true);
@@ -132,32 +191,76 @@ export default function SettingsPage() {
     }
   }
 
-  const lanHost = window.location.hostname;
-  const lanPort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+  const optionButton = (active: boolean) =>
+    cn(
+      'h-8 min-w-[44px] rounded-lg border px-2.5 text-label transition-colors',
+      active
+        ? 'border-foreground bg-foreground font-medium text-background'
+        : 'border-border text-muted-foreground hover:text-foreground',
+    );
 
   return (
-    <PageShell>
-      <h1 className="text-page font-bold tracking-tight text-foreground">设置</h1>
-
-      <section className="mt-7">
-        <h2 className="text-heading font-semibold text-foreground">阅读</h2>
-        <div className="mt-2">
+    <>
+      <div className={cn('space-y-4', compact ? 'pb-3' : 'pb-6')}>
+        <Group title="阅读">
           <Row label="字体大小">
-            <div className="flex items-center gap-2.5">
-              <input
-                type="range"
-                min={14}
-                max={24}
-                value={settings.readingFontSize}
-                onChange={(event) => setFontSize(Number(event.target.value))}
-                className="h-1 w-28 cursor-pointer accent-[hsl(var(--primary))]"
-                aria-label="字体大小"
-              />
-              <span className="w-5 text-right text-label tabular-nums text-muted-foreground">{settings.readingFontSize}</span>
+            <div className="flex gap-1.5" role="group" aria-label="字体大小">
+              {FONT_PRESETS.map((preset) => (
+                <button
+                  key={preset.size}
+                  type="button"
+                  aria-pressed={settings.readingFontSize === preset.size}
+                  onClick={() => setFontSize(preset.size)}
+                  className={optionButton(settings.readingFontSize === preset.size)}
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
           </Row>
-          <div className="border-t border-border py-3">
-            <p className="reading rounded-lg bg-muted/60 px-3.5 py-3 text-foreground/90">物质的唯一特性是客观实在性。</p>
+          <Row label="字体">
+            <div className="flex gap-1.5" role="group" aria-label="字体">
+              {(['song', 'sans', 'kai'] as ReadingFont[]).map((font) => (
+                <button
+                  key={font}
+                  type="button"
+                  aria-pressed={readingFont === font}
+                  onClick={() => setReadingFont(font)}
+                  className={optionButton(readingFont === font)}
+                >
+                  {READING_FONT_LABELS[font]}
+                </button>
+              ))}
+            </div>
+          </Row>
+          <Row label="字重">
+            <div className="flex gap-1.5" role="group" aria-label="字重">
+              {[
+                { label: '常规', value: false },
+                { label: '加粗', value: true },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  aria-pressed={readingBold === item.value}
+                  onClick={() => setReadingBold(item.value)}
+                  className={optionButton(readingBold === item.value)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </Row>
+          <Row label="行距">
+            <LineHeightControl />
+          </Row>
+          <Row label="字间距">
+            <LetterSpacingControl />
+          </Row>
+          <div className="py-3">
+            <p className="reading rounded-xl bg-muted/50 px-3.5 py-3 text-foreground/90">
+              物质的唯一特性是客观实在性。意识是客观世界的主观映象，是客观内容和主观形式的统一。
+            </p>
           </div>
           <Row label="页面隐藏时暂停" hint="切后台自动暂停计时">
             <Switch
@@ -166,96 +269,193 @@ export default function SettingsPage() {
               aria-label="页面隐藏时暂停"
             />
           </Row>
-          <Row label="演示题库提示" hint="在演示套卷上显示声明">
+          <Row label="音效" hint="答题、自评与交卷提示音">
             <Switch
-              checked={settings.showDemoNotice}
-              onCheckedChange={(checked) => void update({ showDemoNotice: checked }).catch((err) => show((err as Error).message, 'error'))}
-              aria-label="显示演示题库提示"
+              checked={settings.soundEnabled !== false}
+              onCheckedChange={(checked) => {
+                setSoundEnabled(checked);
+                if (checked) playConfirm();
+                void update({ soundEnabled: checked }).catch((err) => show((err as Error).message, 'error'));
+              }}
+              aria-label="音效"
             />
           </Row>
-        </div>
-      </section>
+        </Group>
 
-      <section className="mt-8">
-        <h2 className="text-heading font-semibold text-foreground">计时</h2>
-        <div className="mt-2">
-          <Row label="整套提醒（分钟）" hint="开始整卷练习时的默认计时">
-            <div className="flex items-center gap-2">
-              <Input
-                type="number"
-                min={1}
-                max={600}
-                value={timer}
-                onChange={(event) => setTimer(Number(event.target.value))}
-                className="h-9 w-20 rounded-lg border-border px-2 text-right tabular-nums"
-                aria-label="整套提醒分钟"
-              />
-              <Button size="sm" className="px-3.5 font-semibold" onClick={() => void saveTimer()}>
-                保存
-              </Button>
+        <Group title="顶部标题">
+          <Row label="显示内容">
+            <div className="flex gap-1.5" role="group" aria-label="顶部标题显示内容">
+              {([
+                { label: '日期', value: 'date' as HeaderMode },
+                { label: '倒计时', value: 'countdown' as HeaderMode },
+                { label: '自定义', value: 'custom' as HeaderMode },
+              ]).map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  aria-pressed={headerMode === item.value}
+                  onClick={() => {
+                    setHeaderMode(item.value);
+                    if (item.value !== 'countdown') return;
+                    if (targetKind === 'date' && !targetDate) setTargetDate(suggestExamDate());
+                    if (targetKind === 'time' && !targetTime) setTargetTime('20:00');
+                  }}
+                  className={optionButton(headerMode === item.value)}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           </Row>
-        </div>
-      </section>
 
-      <section className="mt-8">
-        <h2 className="text-heading font-semibold text-foreground">背诵间隔</h2>
-        <div className="mt-2">
-          <Row label="不会（天）">
-            <Input
-              type="number"
-              min={0.1}
-              step={0.5}
-              value={again}
-              onChange={(event) => setAgain(event.target.value)}
-              className="h-9 w-20 rounded-lg border-border px-2 text-right tabular-nums"
-              aria-label="不会间隔天数"
-            />
-          </Row>
-          <Row label="模糊（天）">
-            <Input
-              type="number"
-              min={0.1}
-              step={0.5}
-              value={hard}
-              onChange={(event) => setHard(event.target.value)}
-              className="h-9 w-20 rounded-lg border-border px-2 text-right tabular-nums"
-              aria-label="模糊间隔天数"
-            />
-          </Row>
-          <Row label="记住了（天，逗号分隔）">
-            <Input
-              value={good}
-              onChange={(event) => setGood(event.target.value)}
-              className="h-9 w-40 rounded-lg border-border px-2 text-right tabular-nums"
-              aria-label="记住了间隔天数"
-            />
-          </Row>
-          <div className="flex justify-end border-t border-border py-3">
-            <Button size="sm" className="px-3.5 font-semibold" onClick={() => void saveReviewRule()} loading={savingRule}>
+          {headerMode === 'countdown' ? (
+            <>
+              <div className="py-3">
+                <label htmlFor="setting-header-label" className="text-label font-medium text-foreground">
+                  前缀显示为
+                </label>
+                <Input
+                  id="setting-header-label"
+                  value={headerLabel}
+                  maxLength={24}
+                  placeholder="距离考研还有"
+                  onChange={(event) => setHeaderLabel(event.target.value)}
+                  className="mt-2 h-9 rounded-lg border-border"
+                />
+              </div>
+
+              <div className="py-3">
+                <div className="text-label font-medium text-foreground">目标类型</div>
+                <div className="mt-2 flex gap-1.5" role="group" aria-label="倒计时目标类型">
+                  {([
+                    { label: '指定日期', value: 'date' as HeaderTargetKind },
+                    { label: '每日时刻', value: 'time' as HeaderTargetKind },
+                  ]).map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      aria-pressed={targetKind === item.value}
+                      onClick={() => {
+                        setTargetKind(item.value);
+                        if (item.value === 'date' && !targetDate) setTargetDate(suggestExamDate());
+                        if (item.value === 'time' && !targetTime) setTargetTime('20:00');
+                      }}
+                      className={optionButton(targetKind === item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {targetKind === 'date' ? (
+                <div className="py-3">
+                  <div className="text-label font-medium text-foreground">目标日期</div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <DatePicker value={targetDate} onChange={setTargetDate} aria-label="目标日期" />
+                    <span className="text-meta text-muted-foreground">时刻</span>
+                    <Input
+                      type="time"
+                      value={targetTime}
+                      onChange={(event) => setTargetTime(event.target.value)}
+                      aria-label="目标时刻"
+                      className="h-9 w-[124px] rounded-lg border-border tabular-nums"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="py-3">
+                  <label htmlFor="setting-header-time" className="text-label font-medium text-foreground">
+                    每日时刻
+                  </label>
+                  <Input
+                    id="setting-header-time"
+                    type="time"
+                    value={targetTime}
+                    onChange={(event) => setTargetTime(event.target.value)}
+                    className="mt-2 h-9 w-[124px] rounded-lg border-border tabular-nums"
+                  />
+                </div>
+              )}
+
+              <div className="py-3">
+                <label htmlFor="setting-header-done" className="text-label font-medium text-foreground">
+                  到期显示
+                </label>
+                <Input
+                  id="setting-header-done"
+                  value={headerDoneText}
+                  maxLength={12}
+                  placeholder="已结束"
+                  onChange={(event) => setHeaderDoneText(event.target.value)}
+                  className="mt-2 h-9 rounded-lg border-border"
+                />
+              </div>
+            </>
+          ) : null}
+
+          {headerMode === 'custom' ? (
+            <div className="py-3">
+              <label htmlFor="setting-header-text" className="text-label font-medium text-foreground">
+                自定义内容
+              </label>
+              <Input
+                id="setting-header-text"
+                value={headerText}
+                maxLength={40}
+                placeholder="随手写一句，比如：肖四大题背第 3 遍"
+                onChange={(event) => setHeaderText(event.target.value)}
+                className="mt-2 h-9 rounded-lg border-border"
+              />
+            </div>
+          ) : null}
+
+          <div className="py-3">
+            <p className="text-meta text-muted-foreground">预览</p>
+            <p className="mt-1 truncate text-title font-medium tabular-nums tracking-tight text-foreground">
+              {headerPreview.text}
+            </p>
+          </div>
+          <div className="flex justify-end py-3">
+            <Button size="sm" className="px-3.5 font-semibold" onClick={() => void saveHeader()} loading={savingHeader}>
               保存
             </Button>
           </div>
-        </div>
-      </section>
+        </Group>
 
-      <section className="mt-8">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-heading font-semibold text-foreground">数据与备份</h2>
-          <Button size="sm" variant="secondary" className="px-3" onClick={() => setCreateOpen(true)}>
-            <HardDriveDownload className="size-3.5" strokeWidth={1.8} /> 创建备份
-          </Button>
-        </div>
-        <div className="mt-2">
-          {backupLoading ? (
-            <div className="border-t border-border py-2.5 text-label text-muted-foreground">读取备份…</div>
-          ) : null}
+        <Group title="计时">
+          <Row label="整套提醒（分钟）">
+            <div className="flex items-center gap-1.5" role="group" aria-label="整套提醒分钟">
+              {TIMER_PRESETS.map((minutes) => (
+                <button
+                  key={minutes}
+                  type="button"
+                  aria-pressed={settings.timerMinutes === minutes}
+                  onClick={() => void saveTimer(minutes)}
+                  className={cn(optionButton(settings.timerMinutes === minutes), 'tabular-nums')}
+                >
+                  {minutes}
+                </button>
+              ))}
+            </div>
+          </Row>
+        </Group>
+
+        <Group
+          title="数据与备份"
+          action={
+            <Button size="sm" variant="secondary" className="h-7 px-2.5" onClick={() => setCreateOpen(true)}>
+              <HardDriveDownload className="size-3.5" strokeWidth={1.8} /> 创建备份
+            </Button>
+          }
+        >
+          {backupLoading ? <div className="py-3 text-label text-muted-foreground">读取备份…</div> : null}
           {backupError ? <ErrorState error={backupError} onRetry={loadBackups} /> : null}
           {!backupLoading && !backupError && backups.length === 0 ? (
-            <div className="border-t border-border py-2.5 text-label text-muted-foreground">暂无备份</div>
+            <div className="py-3 text-label text-muted-foreground">暂无备份</div>
           ) : null}
           {backups.map((backup) => (
-            <div key={backup.name} className="flex items-center gap-3 border-t border-border py-3">
+            <div key={backup.name} className="flex items-center gap-3 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
                   <span className="truncate text-body tabular-nums text-foreground">{fmtDateTime(backup.createdAt)}</span>
@@ -269,7 +469,7 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setRestoreTarget(backup)}
-                  className="font-medium text-primary transition-opacity hover:opacity-80"
+                  className="font-medium text-foreground transition-opacity hover:opacity-70"
                 >
                   恢复
                 </button>
@@ -284,7 +484,7 @@ export default function SettingsPage() {
             </div>
           ))}
 
-          <details className="group border-t border-border py-2.5">
+          <details className="group py-3">
             <summary className="cursor-pointer list-none text-label text-muted-foreground transition-colors hover:text-foreground">
               存储与完整性
             </summary>
@@ -293,46 +493,14 @@ export default function SettingsPage() {
               <p>
                 完整性 {health.data?.integrity?.includes('ok') ? '正常' : health.data?.integrity?.join('; ') ?? '检查中'}
                 <span className="mx-1.5 text-border">|</span>
-                <button type="button" onClick={() => void loadBackups()} className="text-primary hover:underline">
+                <button type="button" onClick={() => void loadBackups()} className="text-foreground hover:underline">
                   刷新备份列表
                 </button>
               </p>
             </div>
           </details>
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-heading font-semibold text-foreground">手机访问</h2>
-        <div className="mt-2">
-          <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 border-t border-border py-2.5">
-            <div className="min-w-0">
-              <div className="text-body text-foreground">本机地址</div>
-              <div className="text-meta text-muted-foreground">手机与电脑连同一 Wi-Fi</div>
-            </div>
-            <span className="min-w-0 break-all text-right text-label font-mono text-muted-foreground">
-              http://{lanHost}:{lanPort}
-            </span>
-          </div>
-          <p className="border-t border-border py-2.5 text-meta leading-5 text-muted-foreground">
-            应用无登录校验，请勿暴露到公网。
-          </p>
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-heading font-semibold text-foreground">更多</h2>
-        <div className="mt-2">
-          <Link to="/admin" className="flex min-h-11 items-center justify-between gap-3 border-t border-border py-2.5 transition-colors hover:text-foreground">
-            <span className="text-body text-foreground">题库管理</span>
-            <ChevronRight className="size-4 text-muted-foreground/60" strokeWidth={1.8} />
-          </Link>
-          <Link to="/stats" className="flex min-h-11 items-center justify-between gap-3 border-t border-border py-2.5 transition-colors hover:text-foreground">
-            <span className="text-body text-foreground">学习统计</span>
-            <ChevronRight className="size-4 text-muted-foreground/60" strokeWidth={1.8} />
-          </Link>
-        </div>
-      </section>
+        </Group>
+      </div>
 
       <Modal
         open={createOpen}
@@ -381,7 +549,38 @@ export default function SettingsPage() {
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void removeBackup()}
       />
+    </>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <PageShell>
+      <h1 className="mb-3 px-1.5 text-title font-semibold tracking-tight text-foreground">设置</h1>
+      <SettingsContent />
     </PageShell>
+  );
+}
+
+function Group({
+  title,
+  action,
+  children,
+}: {
+  title?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section>
+      {title || action ? (
+        <div className="mb-1.5 flex min-h-7 items-center justify-between gap-3 px-1.5">
+          <h2 className="text-meta text-muted-foreground">{title}</h2>
+          {action}
+        </div>
+      ) : null}
+      <div className="app-card divide-y divide-border px-4 py-0">{children}</div>
+    </section>
   );
 }
 
@@ -395,10 +594,10 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-11 items-center justify-between gap-3 border-t border-border py-2.5">
+    <div className="flex min-h-12 items-center justify-between gap-3 py-3">
       <div className="min-w-0">
-        <div className="text-body text-foreground">{label}</div>
-        {hint ? <div className="text-meta text-muted-foreground">{hint}</div> : null}
+        <div className="text-body leading-6 text-foreground">{label}</div>
+        {hint ? <div className="mt-0.5 text-meta text-muted-foreground">{hint}</div> : null}
       </div>
       <div className="shrink-0">{children}</div>
     </div>

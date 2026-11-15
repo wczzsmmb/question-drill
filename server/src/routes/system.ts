@@ -22,6 +22,8 @@ export function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = parse(
       z.object({
         readingFontSize: z.number().optional(),
+        readingLineHeight: z.number().optional(),
+        readingLetterSpacing: z.number().optional(),
         timerMinutes: z.number().optional(),
         autoPauseOnHidden: z.boolean().optional(),
         reviewIntervals: z
@@ -32,6 +34,12 @@ export function systemRoutes(app: FastifyInstance, ctx: AppContext) {
           })
           .optional(),
         showDemoNotice: z.boolean().optional(),
+        soundEnabled: z.boolean().optional(),
+        headerMode: z.enum(['date', 'countdown', 'custom']).optional(),
+        headerLabel: z.string().optional(),
+        headerTarget: z.string().optional(),
+        headerDoneText: z.string().optional(),
+        headerText: z.string().optional(),
       }),
       req.body,
     );

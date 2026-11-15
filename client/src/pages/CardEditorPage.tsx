@@ -50,7 +50,7 @@ const TEXTAREA_CLASS = 'rounded-lg border-border';
 
 function Head({ title, subtitle }: { title: string; subtitle?: ReactNode }) {
   return (
-    <>
+    <div className="app-card">
       <Link
         to="/cards"
         className="-ml-1 inline-flex items-center gap-0.5 text-label text-muted-foreground transition-colors hover:text-foreground"
@@ -60,7 +60,7 @@ function Head({ title, subtitle }: { title: string; subtitle?: ReactNode }) {
       </Link>
       <h1 className="mt-2 text-page font-bold tracking-tight text-foreground">{title}</h1>
       {subtitle ? <p className="mt-1 truncate text-label text-muted-foreground">{subtitle}</p> : null}
-    </>
+    </div>
   );
 }
 
@@ -339,20 +339,20 @@ export default function CardEditorPage() {
     <PageShell>
       <Head title={isNew ? '新建背诵卡' : '编辑背诵卡'} subtitle={isNew ? '四种卡片类型' : card?.title} />
 
-      <div className="mt-6 space-y-5">
+      <div className="mt-2.5 space-y-2.5">
         {draftNotice ? (
-          <p className="rounded-lg border border-border bg-muted px-3 py-2 text-meta leading-5 text-muted-foreground">
+          <p className="app-card text-meta leading-5 text-muted-foreground">
             从解析生成：{draftNotice}
           </p>
         ) : null}
 
         {suggestion?.needsUpdate && suggestion.suggested ? (
-          <div className="rounded-lg border border-border bg-muted px-3 py-2.5 text-meta leading-5 text-muted-foreground">
+          <div className="app-card text-meta leading-5 text-muted-foreground">
             <p className="font-medium text-foreground">来源解析已更新（版本 {suggestion.suggested.version}）</p>
             <p className="mt-1">不会自动覆盖你编辑过的卡片。可以查看新解析后手动修改，或标记为已同步。</p>
             <details className="mt-1.5">
               <summary className="cursor-pointer underline decoration-dotted">查看最新解析</summary>
-              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-card px-2 py-1.5">{suggestion.suggested.text}</p>
+              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-muted/60 px-2 py-1.5">{suggestion.suggested.text}</p>
             </details>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
@@ -364,14 +364,11 @@ export default function CardEditorPage() {
               >
                 标记为已同步
               </Button>
-              <Button asChild size="sm" variant="secondary" className="px-3">
-                <Link to={`/admin/questions/${card?.sourceQuestionId ?? ''}`}>查看题目解析</Link>
-              </Button>
             </div>
           </div>
         ) : null}
 
-        <section className="space-y-4">
+        <div className="app-card space-y-4">
           <div>
             <span className="text-label font-medium text-foreground">卡片类型</span>
             <div className="mt-2 flex gap-5 overflow-x-auto border-b border-border">
@@ -389,7 +386,7 @@ export default function CardEditorPage() {
                     )}
                   >
                     {CARD_TYPE_LABELS[value]}
-                    {active ? <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-sm bg-primary" /> : null}
+                    {active ? <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-sm bg-foreground" /> : null}
                   </button>
                 );
               })}
@@ -405,7 +402,9 @@ export default function CardEditorPage() {
               className={INPUT_CLASS}
             />
           </CardField>
+        </div>
 
+        <div className="app-card space-y-4">
           {type === 'qa' ? (
             <>
               <CardField label="正面问题" required>
@@ -459,7 +458,7 @@ export default function CardEditorPage() {
               </div>
               <div className="mt-2 space-y-3">
                 {compare.map((item, index) => (
-                  <div key={index} className="rounded-lg border border-border p-3">
+                  <div key={index} className="border-t border-border pt-3 first:border-t-0 first:pt-0">
                     <div className="flex gap-2">
                       <Input
                         value={item.label}
@@ -525,7 +524,7 @@ export default function CardEditorPage() {
                             : 'border-border text-muted-foreground hover:text-foreground',
                         )}
                       >
-                        {active ? <span className="size-1.5 rounded-full bg-primary" /> : null}
+                        {active ? <span className="size-1.5 rounded-full bg-foreground" /> : null}
                         {verdict}
                       </button>
                     );
@@ -551,7 +550,9 @@ export default function CardEditorPage() {
               </CardField>
             </>
           ) : null}
+        </div>
 
+        <div className="app-card">
           <div className="grid grid-cols-2 gap-3">
             <CardField label="学习要求">
               <Select
@@ -578,9 +579,9 @@ export default function CardEditorPage() {
               </Select>
             </CardField>
           </div>
-        </section>
+        </div>
 
-        <section className="border-t border-border pt-5">
+        <div className="app-card">
           <div className="flex items-baseline justify-between gap-3">
             <h2 className="text-heading font-semibold text-foreground">关联考点</h2>
             <span className="text-meta tabular-nums text-muted-foreground">已选 {kpIds.length}</span>
@@ -597,21 +598,23 @@ export default function CardEditorPage() {
                   className={cn(
                     'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-meta transition-colors',
                     checked
-                      ? 'border-primary/40 bg-muted font-medium text-foreground'
+                      ? 'border-foreground/40 bg-muted font-medium text-foreground'
                       : 'border-border text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  {checked ? <span className="size-1 rounded-full bg-primary" /> : null}
+                  {checked ? <span className="size-1 rounded-full bg-foreground" /> : null}
                   {kp.name}
                 </button>
               );
             })}
             {(data?.kps ?? []).length === 0 ? (
-              <p className="text-meta text-muted-foreground">还没有考点，可在题库管理中创建。</p>
+              <p className="text-meta text-muted-foreground">暂无关联考点。</p>
             ) : null}
           </div>
+        </div>
 
-          <div className="mt-6 flex items-baseline justify-between gap-3">
+        <div className="app-card">
+          <div className="flex items-baseline justify-between gap-3">
             <h2 className="text-heading font-semibold text-foreground">关联题目</h2>
             <span className="text-meta tabular-nums text-muted-foreground">已关联 {related.length}</span>
           </div>
@@ -657,7 +660,7 @@ export default function CardEditorPage() {
                       setQuestionQuery('');
                       setSearchResults([]);
                     }}
-                    className="flex w-full items-center justify-between gap-2 border-b border-border py-2 text-left text-meta text-foreground transition-colors last:border-b-0 hover:text-primary"
+                    className="flex w-full items-center justify-between gap-2 border-b border-border py-2 text-left text-meta text-foreground transition-colors last:border-b-0 hover:text-foreground"
                   >
                     <span className="truncate">{row.label}</span>
                     <IconPlus size={13} className="shrink-0 text-muted-foreground" />
@@ -665,14 +668,14 @@ export default function CardEditorPage() {
                 ))}
             </div>
           ) : null}
-        </section>
+        </div>
 
-        <section className="border-t border-border pt-5">
+        <div className="app-card">
           <div className="flex items-baseline justify-between gap-3">
             <h2 className="text-heading font-semibold text-foreground">效果预览</h2>
             <span className="text-meta text-muted-foreground">{CARD_TYPE_LABELS[type]}</span>
           </div>
-          <div className="mt-2.5 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
+          <div className="mt-2.5 rounded-lg bg-muted/50 px-3.5 py-3">
             <div className="text-meta text-muted-foreground">正面</div>
             <p className="reading-sm mt-1 whitespace-pre-wrap">{previewFront}</p>
             <div className="mt-3 text-meta text-muted-foreground">背面</div>
@@ -681,9 +684,9 @@ export default function CardEditorPage() {
           <p className="mt-2 text-meta leading-5 text-muted-foreground">
             保存后可在背诵页按套卷、知识点或错误记录浏览，并按不会 / 模糊 / 记住了记录复习。
           </p>
-        </section>
+        </div>
 
-        <div className="space-y-2 pt-1">
+        <div className="app-card space-y-2">
           <Button
             className="w-full font-semibold"
             onClick={() => void save()}

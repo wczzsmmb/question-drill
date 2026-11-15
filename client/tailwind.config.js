@@ -82,7 +82,7 @@ export default {
         pop: 'var(--shadow-pop)',
         inset: 'inset 0 1px 0 0 rgb(255 255 255 / 0.6)',
       },
-      maxWidth: { reading: '760px', shell: '812px', wide: '960px', content: '688px' },
+      maxWidth: { reading: '760px', shell: '812px', wide: '960px', content: '688px', phone: '480px' },
       fontFamily: {
         sans: ['-apple-system', 'BlinkMacSystemFont', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'system-ui', 'sans-serif'],
         serifcn: ['Songti SC', 'STSong', 'Noto Serif SC', 'SimSun', 'serif'],

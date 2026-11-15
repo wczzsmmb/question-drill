@@ -1,51 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Check, ChevronRight, MoreHorizontal } from 'lucide-react';
+import { Check, ChevronLeft, MoreVertical } from 'lucide-react';
 import { api, qs } from '../api/client';
 import { useAsync } from '../api/hooks';
-import { FontSizeControl, PageHeader } from '../components/Layout';
 import { Button } from '../components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
+import { OverlayScroll } from '../components/ui/overlay-scroll';
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/states';
-import { useToast } from '../context/ToastContext';
+import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
 import { cn } from '../lib/cn';
 import { clozeSegments } from '../lib/cards';
-import { fmtDue, fmtInterval } from '../lib/format';
-import { CARD_TYPE_LABELS, STUDY_REQUIREMENT_LABELS, type Card, type CardRating } from '../types';
+import { CARD_TYPE_LABELS, type Card, type CardRating } from '../types';
 
-const RATINGS: { value: CardRating; label: string; variant: 'secondary' | 'default' }[] = [
-  { value: 'again', label: '忘记', variant: 'secondary' },
-  { value: 'hard', label: '模糊', variant: 'secondary' },
-  { value: 'good', label: '记住', variant: 'default' },
+const RATINGS: { value: CardRating; label: string }[] = [
+  { value: 'again', label: '不会' },
+  { value: 'hard', label: '模糊' },
+  { value: 'good', label: '掌握' },
 ];
 
-const REQUIREMENT_SHORT: Record<string, string> = {
-  memorize: '背诵',
-  understand_memorize: '理解',
-  understand: '理解',
-  direct_memory: '记忆',
-  direct: '理解',
-};
-
-function cardTag(card: Card): string {
-  if (card.studyRequirement) {
-    return REQUIREMENT_SHORT[card.studyRequirement] ?? STUDY_REQUIREMENT_LABELS[card.studyRequirement] ?? '背诵';
-  }
-  return CARD_TYPE_LABELS[card.type];
-}
-
-function cardKpLine(card: Card): string {
-  const kp = card.knowledgePoints[0];
-  if (kp) return [kp.category, kp.name].filter(Boolean).join(' · ');
-  return CARD_TYPE_LABELS[card.type];
-}
-
-/** 出处：「肖四 · 第一套 · 第 13 题」 */
+/** 出处：「肖四 · 第四套 · 第 31 题」 */
 function sourceLabel(question: { paperName: string; number: number }): string {
   const set = /八套卷/.test(question.paperName) ? '肖八' : '肖四';
   const part = question.paperName.replace(/^.*?(?:四|八)套卷/, '');
@@ -63,17 +36,26 @@ function splitAnswer(text: string): [string, string] {
 export default function StudyPage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
-  const { show } = useToast();
+  const { readingFont, readingBold, setReadingFont, setReadingBold } = useSettings();
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
+  const [ratings, setRatings] = useState<Record<number, CardRating>>({});
   const [busy, setBusy] = useState(false);
-  const [tally, setTally] = useState<Record<CardRating, number>>({ again: 0, hard: 0, good: 0 });
   const [done, setDone] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [startedAt] = useState(() => Date.now());
 
   const scope = searchParams.get('scope') ?? 'all';
+  const groupSize = Number(searchParams.get('group') ?? '10') || 0;
+  const shuffle = searchParams.get('random') === '1';
+  const autoReveal = searchParams.get('reveal') === 'auto';
+  const limitMinutes = Number(searchParams.get('minutes') ?? '0') || 0;
+  const limitMs = limitMinutes * 60_000;
+
   const filters = useMemo(
     () => ({
       type: searchParams.get('type') ?? undefined,
+      excludeTypes: searchParams.get('excludeTypes') ?? 'compare,trap',
       studyRequirement: searchParams.get('studyRequirement') ?? undefined,
       collectionId: searchParams.get('collectionId') ?? undefined,
       paperId: searchParams.get('paperId') ?? undefined,
@@ -84,7 +66,7 @@ export default function StudyPage() {
   );
   const depsKey = `${id ?? ''}|${searchParams.toString()}`;
 
-  const { data, loading, error, reload } = useAsync<{ cards: Card[] }>(async () => {
+  const { data, loading, error, reload, refresh } = useAsync<{ cards: Card[] }>(async () => {
     if (id) {
       const card = await api.get<Card>(`/cards/${id}`);
       return { cards: [card] };
@@ -96,269 +78,431 @@ export default function StudyPage() {
   useEffect(() => {
     setIndex(0);
     setRevealed(false);
+    setRatings({});
     setDone(false);
-    setTally({ again: 0, hard: 0, good: 0 });
   }, [depsKey]);
 
-  const cards = data?.cards ?? [];
+  useEffect(() => {
+    if (limitMs <= 0) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [limitMs]);
+
+  const remainingMs = limitMs > 0 ? Math.max(0, limitMs - (now - startedAt)) : 0;
+
+  useEffect(() => {
+    if (limitMs > 0 && remainingMs === 0 && !done) setDone(true);
+  }, [limitMs, remainingMs, done]);
+
+  const allCards = data?.cards ?? [];
+  const cards = useMemo(() => {
+    const pool = shuffle ? [...allCards].sort(() => Math.random() - 0.5) : allCards;
+    return groupSize > 0 ? pool.slice(0, groupSize) : pool;
+  }, [allCards, groupSize, shuffle]);
   const card = cards[index] ?? null;
+
+  const isCloze = card?.type === 'cloze';
+
+  // 换卡时回到“没翻开”的状态（挖空卡默认遮住挖空处）
+  useEffect(() => {
+    setRevealed(autoReveal);
+  }, [card?.id, autoReveal]);
+
+  const tally = useMemo(() => {
+    const result: Record<CardRating, number> = { again: 0, hard: 0, good: 0 };
+    for (const value of Object.values(ratings)) result[value] += 1;
+    return result;
+  }, [ratings]);
 
   async function rate(rating: CardRating) {
     if (!card) return;
+    const current = ratings[card.id];
+    if (current === rating) return;
+    setRatings((prev) => ({ ...prev, [card.id]: rating }));
     setBusy(true);
     try {
-      const result = await api.post<{ intervalDays: number; nextDueAt: string }>(`/cards/${card.id}/review`, { rating });
-      setTally((prev) => ({ ...prev, [rating]: prev[rating] + 1 }));
-      if (index + 1 >= cards.length) setDone(true);
-      else {
-        setIndex((prev) => prev + 1);
-        setRevealed(false);
-      }
-      show(`${fmtInterval(result.intervalDays)}后复习`, 'success');
-    } catch (err) {
-      show((err as Error).message, 'error');
+      await api.post(`/cards/${card.id}/review`, { rating });
+    } catch {
+      /* 断网时保留本机选择 */
     } finally {
       setBusy(false);
     }
   }
 
+  function next() {
+    if (index + 1 >= cards.length) setDone(true);
+    else setIndex((value) => value + 1);
+  }
+
+  function prev() {
+    if (index === 0) return;
+    setIndex((value) => value - 1);
+  }
+
   function restart() {
     setIndex(0);
-    setRevealed(false);
+    setRevealed(autoReveal);
+    setRatings({});
     setDone(false);
-    setTally({ again: 0, hard: 0, good: 0 });
-    void reload();
+    void refresh();
   }
 
-  function next() {
-    setRevealed(false);
-    if (index + 1 < cards.length) setIndex((value) => value + 1);
-    else setDone(true);
-  }
+  const counter = (
+    <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-label tabular-nums text-foreground">
+      {limitMs > 0 ? (
+        <>
+          <span className={cn('tabular-nums', remainingMs === 0 && 'text-destructive')}>
+            {String(Math.floor(remainingMs / 60000)).padStart(2, '0')}:
+            {String(Math.floor((remainingMs % 60000) / 1000)).padStart(2, '0')}
+          </span>
+          <span className="text-border">|</span>
+        </>
+      ) : null}
+      <span>
+        {cards.length === 0 ? 0 : index + 1}/{cards.length}
+      </span>
+    </span>
+  );
+
+  const header = (
+    <header className="app-card mt-3.5 flex shrink-0 items-center gap-2 px-3.5 py-3">
+      <Link
+        to="/cards"
+        aria-label="返回知识点"
+        className="-ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+      >
+        <ChevronLeft className="size-5" strokeWidth={1.8} />
+      </Link>
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate text-title font-semibold tracking-tight text-foreground">知识点</h1>
+      </div>
+      {counter}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon-sm" aria-label="显示设置" className="-mr-1 shrink-0">
+            <MoreVertical className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem onSelect={(event) => event.preventDefault()} className="flex items-center justify-between gap-3 focus:bg-muted">
+            <span className="text-muted-foreground">字号</span>
+            <FontStep />
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={(event) => event.preventDefault()} className="flex items-center justify-between gap-3 focus:bg-muted">
+            <span className="text-muted-foreground">字体</span>
+            <span className="flex gap-1">
+              {(['song', 'sans', 'kai'] as ReadingFont[]).map((font) => {
+                const active = readingFont === font;
+                return (
+                  <button
+                    key={font}
+                    type="button"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setReadingFont(font);
+                    }}
+                    className={cn(
+                      'h-7 rounded-md border px-2 text-meta transition-colors',
+                      active ? 'border-foreground font-medium text-foreground' : 'border-border text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {READING_FONT_LABELS[font]}
+                  </button>
+                );
+              })}
+            </span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={(event) => event.preventDefault()} className="flex items-center justify-between gap-3 focus:bg-muted">
+            <span className="text-muted-foreground">字重</span>
+            <span className="flex gap-1">
+              {[
+                { label: '常规', value: false },
+                { label: '加粗', value: true },
+              ].map((item) => {
+                const active = readingBold === item.value;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setReadingBold(item.value);
+                    }}
+                    className={cn(
+                      'h-7 rounded-md border px-2 text-meta transition-colors',
+                      active ? 'border-foreground font-medium text-foreground' : 'border-border text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </header>
+  );
+
+  const shell = (body: ReactNode) => (
+    <div className="app-bg">
+      <div className="app-shell-raised">
+        <main className="mx-auto flex h-dvh w-full max-w-phone flex-col overflow-hidden px-3.5 sm:h-[calc(100dvh-80px)]">
+          {header}
+          {body}
+        </main>
+      </div>
+    </div>
+  );
 
   if (loading) {
-    return (
-      <div className="mx-auto min-h-dvh w-full max-w-reading bg-card px-4 pt-2 sm:border-x sm:border-border sm:px-6">
-        <PageHeader title="背诵" back="/cards" />
+    return shell(
+      <div className="app-card mt-3 flex-1">
         <LoadingState lines={7} />
-      </div>
+      </div>,
     );
   }
   if (error) {
-    return (
-      <div className="mx-auto min-h-dvh w-full max-w-reading bg-card px-4 pt-2 sm:border-x sm:border-border sm:px-6">
-        <PageHeader title="背诵" back="/cards" />
+    return shell(
+      <div className="app-card mt-3 flex-1">
         <ErrorState error={error} onRetry={reload} />
-      </div>
+      </div>,
     );
   }
   if (cards.length === 0) {
-    return (
-      <div className="mx-auto min-h-dvh w-full max-w-reading bg-card px-4 pt-2 sm:border-x sm:border-border sm:px-6">
-        <PageHeader title="背诵" back="/cards" />
+    return shell(
+      <div className="app-card mt-3 flex-1">
         <EmptyState
-          title={scope === 'due' ? '没有到期卡片' : '当前范围没有卡片'}
+          title={scope === 'due' ? '没有到期知识点' : '当前范围没有知识点'}
           action={
             <Button asChild size="sm" variant="secondary">
               <Link to="/cards">返回</Link>
             </Button>
           }
         />
-      </div>
+      </div>,
     );
   }
   if (done) {
     const reviewed = tally.again + tally.hard + tally.good;
-    return (
-      <div className="mx-auto min-h-dvh w-full max-w-reading bg-card px-4 pt-2 sm:border-x sm:border-border sm:px-6">
-        <PageHeader title="背诵" back="/cards" />
-        <div className="flex flex-col items-center py-16 text-center">
-          <div className="mb-3 flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
-            <Check className="size-5" strokeWidth={2} />
-          </div>
-          <h2 className="text-heading font-semibold text-foreground">复习完成</h2>
-          <p className="mt-1 text-label tabular-nums text-muted-foreground">
-            忘记 {tally.again} · 模糊 {tally.hard} · 记住 {tally.good}
-          </p>
-          <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">{reviewed} 张</p>
-          <div className="mt-5 flex gap-2">
-            <Button asChild variant="secondary"><Link to="/cards">返回</Link></Button>
-            <Button onClick={restart}>再复习一轮</Button>
-          </div>
+    return shell(
+      <div className="app-card mt-3 flex flex-1 flex-col items-center justify-center px-6 text-center">
+        <div className="mb-3 flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <Check className="size-5" strokeWidth={2} />
         </div>
-      </div>
+        <h2 className="text-heading font-semibold text-foreground">本组完成</h2>
+        <p className="mt-1 text-label tabular-nums text-muted-foreground">
+          不会 {tally.again} · 模糊 {tally.hard} · 掌握 {tally.good}
+        </p>
+        <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">本组 {reviewed} / {cards.length}</p>
+        <div className="mt-5 flex gap-2">
+          <Button asChild variant="secondary">
+            <Link to="/cards">返回知识点</Link>
+          </Button>
+          <Button onClick={restart}>再来一组</Button>
+        </div>
+      </div>,
     );
   }
   if (!card) return null;
 
   const cloze = card.type === 'cloze' ? clozeSegments(card.clozeText) : [];
   const [answerLead, answerRest] = card.type === 'qa' ? splitAnswer(card.back) : ['', ''];
-  const question = card.type === 'qa' || card.type === 'compare' ? card.front || card.title : '';
+  const question = card.type === 'qa' || card.type === 'compare' ? card.front || card.title : card.title;
+  const source = card.questions[0] ? sourceLabel(card.questions[0]) : card.knowledgePoints[0]?.name ?? '';
+  const currentRating = ratings[card.id] ?? null;
+  const toggle = () => setRevealed((value) => !value);
 
-  return (
-    <div className="mx-auto min-h-dvh w-full max-w-reading bg-card px-4 pb-10 pt-1 sm:border-x sm:border-border sm:px-6">
-      <PageHeader
-        title="背诵"
-        back="/cards"
-        right={
-          <>
-            <span className="text-body tabular-nums text-muted-foreground">
-              {index + 1} / {cards.length}
-            </span>
-            <FontSizeControl compact />
-          </>
-        }
-      />
+  const frontFace = (
+    <div className="flex w-full flex-col items-center gap-3 text-center">
+      <h2 className="reading reading-strong whitespace-pre-wrap text-center text-foreground">
+        {question}
+        {card.type === 'trap' && card.trap ? <span>“{card.trap.statement}”</span> : null}
+      </h2>
+      {card.type === 'qa' && card.title ? (
+        <p className="text-meta text-muted-foreground">{card.title}</p>
+      ) : null}
+    </div>
+  );
 
-      <div className="flex items-center justify-between gap-3">
-        <p className="min-w-0 truncate text-meta text-muted-foreground">
-          {cardKpLine(card)}
-          <span className="mx-1.5">·</span>
-          <span className={card.review.due ? 'text-primary' : undefined}>
-            {card.review.due ? '待复习' : fmtDue(card.review.nextDueAt)}
-          </span>
-        </p>
-        <span className="shrink-0 rounded border border-border px-1.5 text-meta text-muted-foreground">
-          {cardTag(card)}
-        </span>
-      </div>
-
-      <div className="mt-4">
-        {card.title ? <p className="text-meta text-muted-foreground">{card.title}</p> : null}
-        <h2 className="mt-1 whitespace-pre-wrap text-[20px] font-semibold leading-8 text-foreground">
-          {question ? <span>{question}</span> : null}
-          {card.type === 'cloze' ? (
-            <span>
-              {cloze.map((segment, i) =>
-                segment.hidden && !revealed ? (
-                  <span
-                    key={i}
-                    className="mx-0.5 inline-block min-w-[2.5em] border-b border-primary/60 px-1 text-center align-baseline text-[0.85em] text-primary"
-                  >
-                    ＿＿
-                  </span>
-                ) : (
-                  <span key={i} className={cn(segment.hidden && revealed && 'border-b border-primary/40')}>
-                    {segment.text}
-                  </span>
-                ),
-              )}
-            </span>
-          ) : null}
-          {card.type === 'trap' && card.trap ? <span>“{card.trap.statement}”</span> : null}
-        </h2>
-      </div>
-
-      <div className="mt-5 border-t border-border pt-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="text-label font-semibold text-foreground">答案</h3>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label="更多操作"
-                className="-mr-1 rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <MoreHorizontal className="size-[18px]" strokeWidth={1.8} />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-36">
-              <DropdownMenuItem asChild>
-                <Link to={`/cards/${card.id}/edit`}>编辑卡片</Link>
-              </DropdownMenuItem>
-              {revealed ? (
-                <DropdownMenuItem onSelect={() => setRevealed(false)}>收起答案</DropdownMenuItem>
-              ) : (
-                <DropdownMenuItem onSelect={() => setRevealed(true)}>显示答案</DropdownMenuItem>
-              )}
-              <DropdownMenuItem onSelect={next}>下一张</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        {!revealed ? (
-          <Button
-            variant="secondary"
-            className="mt-3 h-11 w-full text-body font-semibold"
-            onClick={() => setRevealed(true)}
-          >
-            显示答案
-          </Button>
-        ) : (
-          <div className="mt-3 space-y-3">
-            {card.type === 'qa' && answerRest ? (
-              <>
-                <p className="text-[18px] font-semibold leading-7 text-foreground">{answerLead}</p>
-                <p className="reading whitespace-pre-wrap text-foreground">{answerRest}</p>
-              </>
-            ) : null}
-            {card.type === 'qa' && !answerRest ? (
-              <p className="reading whitespace-pre-wrap text-foreground">{answerLead}</p>
-            ) : null}
-            {card.type === 'cloze' ? (
-              <p className="reading whitespace-pre-wrap text-foreground">
-                {card.clozeText.replace(/\{\{([^}]+)\}\}/g, '$1')}
-              </p>
-            ) : null}
-            {card.type === 'compare' ? (
-              <div className="divide-y divide-border">
-                {card.compare.map((item, i) => (
-                  <div key={i} className="py-2.5 first:pt-0 last:pb-0">
-                    <div className="text-[18px] font-semibold leading-7 text-foreground">{item.label}</div>
-                    <p className="reading-sm mt-0.5 whitespace-pre-wrap text-foreground">{item.content}</p>
-                    {item.basis ? (
-                      <p className="mt-0.5 text-meta text-muted-foreground">{item.basis}</p>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            ) : null}
-            {card.type === 'trap' && card.trap ? (
-              <div className="space-y-2">
-                <p className="text-[18px] font-semibold leading-7 text-foreground">{card.trap.verdict}</p>
-                <p className="reading-sm whitespace-pre-wrap text-foreground">{card.trap.explanation}</p>
-                {card.trap.correction ? (
-                  <p className="text-label leading-6 text-muted-foreground">{card.trap.correction}</p>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        )}
-      </div>
-
-      <div className="mt-5 border-t border-border pt-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          {card.questions.slice(0, 2).map((question_) => (
-            <Link
-              key={question_.id}
-              to={`/admin/questions/${question_.id}`}
-              className="inline-flex items-center gap-0.5 text-body font-medium text-primary transition-opacity hover:opacity-80"
-            >
-              {sourceLabel(question_)}
-              <ChevronRight className="size-3.5" strokeWidth={2} />
-            </Link>
-          ))}
-          {card.questions.length === 0 ? (
-            <span className="text-meta text-muted-foreground">未关联原题</span>
-          ) : null}
-        </div>
-      </div>
-
-      {revealed ? (
-        <div className="mt-4 grid grid-cols-3 gap-2">
-          {RATINGS.map((rating) => (
-            <Button
-              key={rating.value}
-              variant={rating.variant}
-              disabled={busy}
-              onClick={() => void rate(rating.value)}
-              className="h-11 w-full text-body font-semibold"
-            >
-              {rating.label}
-            </Button>
+  const backFace = (
+    <div className="flex w-full flex-col items-center gap-3 text-center">
+      {card.type === 'qa' && answerRest ? (
+        <>
+          <p className="reading reading-strong text-[calc(var(--reading-size)+1px)] text-foreground">{answerLead}</p>
+          <p className="reading whitespace-pre-wrap text-foreground">{answerRest}</p>
+        </>
+      ) : null}
+      {card.type === 'qa' && !answerRest ? (
+        <p className="reading whitespace-pre-wrap text-foreground">{answerLead}</p>
+      ) : null}
+      {card.type === 'compare' ? (
+        <div className="w-full divide-y divide-border text-left">
+          {card.compare.map((item, i) => (
+            <div key={i} className="py-3 first:pt-0 last:pb-0">
+              <div className="reading reading-strong text-foreground">{item.label}</div>
+              <p className="reading-sm mt-1 whitespace-pre-wrap text-foreground">{item.content}</p>
+            </div>
           ))}
         </div>
       ) : null}
+      {card.type === 'trap' && card.trap ? (
+        <div className="flex w-full flex-col gap-2 text-left">
+          <p className="reading reading-strong text-foreground">{card.trap.verdict}</p>
+          <p className="reading-sm whitespace-pre-wrap text-foreground">{card.trap.explanation}</p>
+          {card.trap.correction ? (
+            <p className="text-label leading-6 text-muted-foreground">{card.trap.correction}</p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
+  );
+
+  return shell(
+    <>
+      <div className="app-card mt-3 flex min-h-0 flex-1 flex-col overflow-hidden p-0">
+        <div className="relative min-h-0 flex-1 [perspective:1600px]">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={revealed ? '收起答案' : '查看答案'}
+            onClick={toggle}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggle();
+              }
+            }}
+            className={cn(
+              'absolute inset-0 h-full w-full cursor-pointer [transform-style:preserve-3d] transition-transform duration-500 focus-visible:outline-none',
+              revealed && !isCloze && '[transform:rotateY(180deg)]',
+            )}
+          >
+            {/* 正面 */}
+            <span
+              className={cn(
+                'absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden]',
+                isCloze && '[backface-visibility:visible]',
+              )}
+            >
+              <OverlayScroll className="max-h-full w-full" innerClassName="px-1">
+                {isCloze ? (
+                  <p className="reading whitespace-pre-wrap text-left text-foreground">
+                    {cloze.map((segment, i) =>
+                      segment.hidden ? (
+                        revealed ? (
+                          <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
+                            {segment.text}
+                          </mark>
+                        ) : (
+                          <span
+                            key={i}
+                            aria-hidden
+                            className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
+                          />
+                        )
+                      ) : (
+                        <span key={i}>{segment.text}</span>
+                      ),
+                    )}
+                  </p>
+                ) : (
+                  <div className="flex w-full items-center justify-center">{frontFace}</div>
+                )}
+              </OverlayScroll>
+            </span>
+
+            {/* 背面 */}
+            {isCloze ? null : (
+              <span className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
+                <OverlayScroll className="max-h-full w-full" innerClassName="px-1">
+                  <div className="flex w-full items-center justify-center">{backFace}</div>
+                </OverlayScroll>
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center justify-center px-4 py-2">
+          <span className="truncate text-meta text-muted-foreground">{source || CARD_TYPE_LABELS[card.type]}</span>
+        </div>
+      </div>
+
+      <div className="shrink-0 space-y-2 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-3">
+        <div className="grid grid-cols-3 gap-2">
+          {RATINGS.map((rating) => {
+            const active = currentRating === rating.value;
+            return (
+              <button
+                key={rating.value}
+                type="button"
+                disabled={busy}
+                aria-pressed={active}
+                onClick={() => void rate(rating.value)}
+                className={cn(
+                  'h-11 rounded-xl border text-body font-semibold transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] disabled:opacity-60',
+                  active
+                    ? 'border-foreground bg-foreground text-background'
+                    : 'border-border bg-card text-foreground hover:bg-muted/60',
+                )}
+              >
+                {rating.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={index === 0}
+            onClick={prev}
+            className="h-11 rounded-xl text-label"
+          >
+            上一题
+          </Button>
+          <Button type="button" onClick={next} className="h-11 rounded-xl text-body font-semibold">
+            下一题
+          </Button>
+        </div>
+      </div>
+    </>,
+  );
+}
+
+function FontStep() {
+  const { settings, setFontSize } = useSettings();
+  return (
+    <span className="flex items-center gap-0.5">
+      <button
+        type="button"
+        aria-label="减小字号"
+        disabled={settings.readingFontSize <= 14}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setFontSize(settings.readingFontSize - 1);
+        }}
+        className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted disabled:opacity-30"
+      >
+        −
+      </button>
+      <span className="min-w-5 text-center text-meta tabular-nums text-muted-foreground">{settings.readingFontSize}</span>
+      <button
+        type="button"
+        aria-label="增大字号"
+        disabled={settings.readingFontSize >= 24}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setFontSize(settings.readingFontSize + 1);
+        }}
+        className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted disabled:opacity-30"
+      >
+        +
+      </button>
+    </span>
   );
 }

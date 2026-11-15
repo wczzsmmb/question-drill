@@ -1,65 +1,92 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Archive, ChevronDown, History, Search, SlidersHorizontal, TriangleAlert } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Check, ChevronRight, Search, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { api, qs } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
 import { PracticeSetupModal } from '../components/PracticeSetup';
-import { QuestionHistoryModal } from '../components/QuestionHistory';
 import { Button } from '../components/ui/button';
 import { Input, Select } from '../components/ui/form-controls';
-import { Textarea } from '../components/ui/textarea';
 import { Modal } from '../components/ui/responsive-dialog';
 import { Switch } from '../components/ui/switch';
+import { Pagination } from '../components/ui/pagination';
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/states';
-import { useToast } from '../context/ToastContext';
 import { cn } from '../lib/cn';
 import { SELF_LEVEL_LABELS, type CollectionSummary, type KnowledgePoint, type MistakeItem, type PaperSummary, type SelfLevel, type SessionKind } from '../types';
 
 interface Filters {
   collectionId: string;
   paperId: string;
+  chapter: string;
   kpId: string;
   type: 'all' | 'single' | 'multi';
   selfLevel: '' | SelfLevel;
   minErrors: string;
   includeLucky: boolean;
   includeDontKnow: boolean;
-  includeUnanswered: boolean;
   includeArchived: boolean;
 }
 
 const EMPTY_FILTERS: Filters = {
   collectionId: '',
   paperId: '',
+  chapter: '',
   kpId: '',
   type: 'all',
   selfLevel: '',
   minErrors: '',
   includeLucky: false,
   includeDontKnow: false,
-  includeUnanswered: false,
   includeArchived: false,
 };
 
+interface UiState {
+  filters: Filters;
+  searchInput: string;
+  page: number;
+  selectMode: boolean;
+  selected: number[];
+}
+
+const UI_KEY = 'kaoyan.mistakes.ui';
+const CACHE_KEY = 'kaoyan.mistakes.cache';
+
+function readCache(key: string): { items: MistakeItem[]; total: number } | null {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(CACHE_KEY) ?? 'null') as
+      | { key: string; items: MistakeItem[]; total: number }
+      | null;
+    return raw && raw.key === key ? { items: raw.items, total: raw.total } : null;
+  } catch {
+    return null;
+  }
+}
+
+function readUi(): Partial<UiState> {
+  try {
+    return JSON.parse(sessionStorage.getItem(UI_KEY) ?? '{}') as Partial<UiState>;
+  } catch {
+    return {};
+  }
+}
+
 export default function MistakesPage() {
   const [searchParams] = useSearchParams();
-  const { show } = useToast();
-  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
+  const restored = useMemo(readUi, []);
+  const [filters, setFilters] = useState<Filters>({ ...EMPTY_FILTERS, ...(restored.filters ?? {}) });
+  const [searchInput, setSearchInput] = useState(restored.searchInput ?? '');
+  const [search, setSearch] = useState(restored.searchInput ?? '');
   const [showFilters, setShowFilters] = useState(false);
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<MistakeItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(restored.page ?? 1);
+  const listKey = JSON.stringify({ filters: { ...EMPTY_FILTERS, ...(restored.filters ?? {}) }, search: restored.searchInput ?? '', page: restored.page ?? 1 });
+  const initialCache = readCache(listKey);
+  const [items, setItems] = useState<MistakeItem[]>(initialCache?.items ?? []);
+  const [total, setTotal] = useState(initialCache?.total ?? 0);
+  const [loading, setLoading] = useState(!initialCache);
   const [error, setError] = useState<Error | null>(null);
-  const [expanded, setExpanded] = useState<number | null>(null);
-  const [notes, setNotes] = useState<Record<number, string>>({});
-  const [savingNote, setSavingNote] = useState<number | null>(null);
-  const [selected, setSelected] = useState<number[]>([]);
-  const [historyId, setHistoryId] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number[]>(restored.selected ?? []);
+  const [selectMode, setSelectMode] = useState(restored.selectMode ?? false);
+  const navigate = useNavigate();
   const [setup, setSetup] = useState<{ kind: SessionKind; paperId?: number; collectionId?: number; questionIds?: number[] } | null>(null);
 
   const meta = useAsync<{ collections: CollectionSummary[]; papers: PaperSummary[]; kps: KnowledgePoint[] }>(async () => {
@@ -70,36 +97,34 @@ export default function MistakesPage() {
     ]);
     return { collections, papers, kps };
   });
-  const stats = useAsync<{ question_count: number; attempt_count: number; wrong_count: number | null; unanswered_count: number | null }>(
-    () => api.get(`/mistakes/stats${qs({ paperId: filters.paperId || undefined, collectionId: filters.collectionId || undefined })}`),
-    [filters.paperId, filters.collectionId],
-  );
-
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(searchInput), 300);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
   useEffect(() => {
     setPage(1);
-    setSelected([]);
   }, [filters, search]);
+  useEffect(() => {
+    const state: UiState = { filters, searchInput, page, selectMode, selected };
+    sessionStorage.setItem(UI_KEY, JSON.stringify(state));
+  }, [filters, searchInput, page, selectMode, selected]);
 
   useEffect(() => {
     let alive = true;
+    const key = JSON.stringify({ filters, search, page });
     setLoading(true);
     setError(null);
     api
       .get<{ items: MistakeItem[]; total: number; hasMore: boolean }>(
-        `/mistakes${qs({
+        `/questions${qs({
+          all: 1,
+          wrongOnly: 0,
           collectionId: filters.collectionId || undefined,
           paperId: filters.paperId || undefined,
+          chapter: filters.chapter || undefined,
           knowledgePointId: filters.kpId || undefined,
           questionType: filters.type,
           selfLevel: filters.selfLevel || undefined,
-          minErrors: filters.minErrors || undefined,
-          includeLucky: filters.includeLucky,
-          includeDontKnow: filters.includeDontKnow,
-          includeUnanswered: filters.includeUnanswered,
           includeArchived: filters.includeArchived,
           search: search || undefined,
           page,
@@ -108,14 +133,9 @@ export default function MistakesPage() {
       )
       .then((result) => {
         if (!alive) return;
-        setItems((prev) => (page === 1 ? result.items : [...prev, ...result.items]));
+        setItems(result.items);
         setTotal(result.total);
-        setHasMore(result.hasMore);
-        setNotes((prev) => {
-          const next = { ...prev };
-          for (const item of result.items) if (!(item.questionId in next)) next[item.questionId] = item.note;
-          return next;
-        });
+        sessionStorage.setItem(CACHE_KEY, JSON.stringify({ key, items: result.items, total: result.total }));
       })
       .catch((err) => {
         if (alive) setError(err as Error);
@@ -130,7 +150,8 @@ export default function MistakesPage() {
 
   useEffect(() => {
     const focus = Number(searchParams.get('focus'));
-    if (focus) setHistoryId(focus);
+    if (focus) navigate(`/questions/${focus}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
   const papers = (meta.data?.papers ?? []).filter((paper) => !filters.collectionId || paper.collection_id === Number(filters.collectionId));
@@ -146,13 +167,13 @@ export default function MistakesPage() {
   const activeFilters = [
     filters.collectionId,
     filters.paperId,
+    filters.chapter,
     filters.kpId,
     filters.type !== 'all',
     filters.selfLevel,
     filters.minErrors,
     filters.includeLucky,
     filters.includeDontKnow,
-    filters.includeUnanswered,
     filters.includeArchived,
   ].filter(Boolean).length;
 
@@ -160,204 +181,139 @@ export default function MistakesPage() {
     setFilters((prev) => ({ ...prev, ...patch, ...(patch.collectionId !== undefined ? { paperId: '' } : {}) }));
   }
 
-  async function archive(item: MistakeItem, archived: boolean) {
-    try {
-      await api.post(`/mistakes/question/${item.questionId}/archive`, { archived });
-      setItems((prev) => (archived && !filters.includeArchived ? prev.filter((row) => row.questionId !== item.questionId) : prev));
-      show(archived ? '已归档' : '已取消归档', 'success');
-    } catch (err) {
-      show((err as Error).message, 'error');
-    }
-  }
-
-  async function saveNote(questionId: number) {
-    setSavingNote(questionId);
-    try {
-      await api.put(`/mistakes/question/${questionId}/note`, { content: notes[questionId] ?? '' });
-      show('已保存', 'success');
-    } catch (err) {
-      show((err as Error).message, 'error');
-    } finally {
-      setSavingNote(null);
-    }
-  }
-
   return (
     <PageShell>
-      <div>
-        <h1 className="text-page font-bold tracking-tight text-foreground">错题</h1>
-        <p className="mt-0.5 text-label tabular-nums text-muted-foreground">
-          {total} 道 · 累计错 {stats.data?.wrong_count ?? 0} 次 · 未答 {stats.data?.unanswered_count ?? 0}
-        </p>
-      </div>
-
-      <div className="mt-5 flex gap-2">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground/70" strokeWidth={1.8} />
-          <Input
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-            placeholder="搜索题目或试卷"
-            className="h-9 rounded-lg border-border pl-8 text-label"
-          />
+      <div className="app-card mb-2.5">
+        <div className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground/70" strokeWidth={1.8} />
+            <Input
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="搜索题目或试卷"
+              className="h-9 rounded-lg border-border pl-8 text-label"
+            />
+          </div>
+          <Button variant="secondary" size="default" onClick={() => setShowFilters(true)} className="shrink-0 gap-1.5 px-3.5">
+            <SlidersHorizontal className="size-4" strokeWidth={1.8} />
+            筛选
+            {activeFilters ? <span className="tabular-nums text-muted-foreground">{activeFilters}</span> : null}
+          </Button>
         </div>
-        <Button variant="secondary" size="default" onClick={() => setShowFilters(true)} className="gap-1.5 px-3.5">
-          <SlidersHorizontal className="size-4" strokeWidth={1.8} />
-          筛选
-          {activeFilters ? <span className="tabular-nums text-muted-foreground">{activeFilters}</span> : null}
-        </Button>
+
       </div>
 
-      <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Button
-          variant={scopeLabel ? 'default' : 'secondary'}
-          size="sm"
-          className="px-3.5 font-semibold"
-          disabled={!scopeLabel}
-          onClick={() =>
-            setSetup({
-              kind: 'mistakes',
-              paperId: filters.paperId ? Number(filters.paperId) : undefined,
-              collectionId: !filters.paperId && filters.collectionId ? Number(filters.collectionId) : undefined,
-            })
-          }
-        >
-          错题练习
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          className="px-3.5"
-          disabled={selected.length === 0 || selectedPaperIds.length !== 1}
-          onClick={() => setSetup({ kind: 'custom', paperId: selectedPaperIds[0], questionIds: selected })}
-        >
-          练习所选{selected.length ? ` ${selected.length}` : ''}
-        </Button>
-        {!scopeLabel ? <span className="text-meta text-muted-foreground">选择试卷或题集</span> : null}
-        {selectedPaperIds.length > 1 ? <span className="text-meta text-destructive">跨套卷</span> : null}
-      </div>
-
-      {loading && page === 1 ? <LoadingState lines={7} /> : null}
-      {error ? <ErrorState error={error} onRetry={() => setPage(1)} /> : null}
+      {loading && items.length === 0 ? (
+        <div className="app-card mb-2.5">
+          <LoadingState lines={7} />
+        </div>
+      ) : null}
+      {error ? (
+        <div className="app-card mb-2.5">
+          <ErrorState error={error} onRetry={() => setPage(1)} />
+        </div>
+      ) : null}
       {!loading && !error && items.length === 0 ? (
-        <div className="mt-6">
-          <EmptyState icon={<TriangleAlert className="size-5" />} title="没有符合条件的错题" description="默认只显示客观答错的题。" />
+        <div className="app-card mb-2.5">
+          <EmptyState icon={<TriangleAlert className="size-5" />} title="没有符合条件的题目" description="可以放宽筛选或清空搜索。" />
         </div>
       ) : null}
 
       {items.length > 0 ? (
-        <div className="mt-3">
+        <div className="app-card mb-2.5 px-3.5 py-1.5">
           {items.map((item) => {
-            const isOpen = expanded === item.questionId;
             const metaLine = [
               item.paperName,
-              item.kpNames.slice(0, 2).join(' · '),
-              `错 ${item.wrongCount} 次`,
+              `第 ${item.number} 题`,
+              item.kpNames[0],
+              item.wrongCount > 0 ? `错 ${item.wrongCount} 次` : '',
               item.selfLevel ? SELF_LEVEL_LABELS[item.selfLevel] : '',
-              item.archivedAt ? '已归档' : '',
             ].filter(Boolean);
+            const checked = selected.includes(item.questionId);
             return (
-              <div key={item.questionId} className="flex items-start gap-3 border-b border-border py-4">
-                <input
-                  type="checkbox"
-                  aria-label={`选择第 ${item.number} 题`}
-                  className="mt-[7px] size-4 shrink-0 accent-[hsl(var(--primary))]"
-                  checked={selected.includes(item.questionId)}
-                  onChange={(event) =>
-                    setSelected((prev) => (event.target.checked ? [...prev, item.questionId] : prev.filter((id) => id !== item.questionId)))
-                  }
-                />
-                <span className="mt-px w-7 shrink-0 text-right text-label tabular-nums text-muted-foreground">{item.number}</span>
+              <button
+                key={item.questionId}
+                type="button"
+                aria-pressed={selectMode ? checked : undefined}
+                onClick={() =>
+                  selectMode
+                    ? setSelected((prev) => (checked ? prev.filter((id) => id !== item.questionId) : [...prev, item.questionId]))
+                    : navigate(`/questions/${item.questionId}`)
+                }
+                className={cn(
+                  'flex w-full items-start gap-3 border-t border-border py-3.5 text-left transition-colors first:border-t-0 active:opacity-70',
+                  selectMode && checked && 'bg-muted/60',
+                )}
+              >
                 <div className="min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={() => setExpanded(isOpen ? null : item.questionId)}
-                    className="block w-full truncate text-left text-title font-semibold text-foreground"
-                    title={item.stem}
-                  >
-                    {item.stem}
-                  </button>
-                  <p className="mt-0.5 truncate text-label tabular-nums text-muted-foreground">
-                    {metaLine.join(' ｜ ')}
-                  </p>
-
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-meta text-muted-foreground">
-                    <button
-                      type="button"
-                      onClick={() => setExpanded(isOpen ? null : item.questionId)}
-                      aria-expanded={isOpen}
-                      className="inline-flex items-center gap-0.5 transition-colors hover:text-foreground"
-                    >
-                      笔记与说明
-                      <ChevronDown className={cn('size-3.5 transition-transform', isOpen && 'rotate-180')} strokeWidth={1.8} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryId(item.questionId)}
-                      className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
-                    >
-                      <History className="size-3.5" strokeWidth={1.8} /> 历次
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void archive(item, !item.archivedAt)}
-                      className="ml-auto inline-flex items-center gap-1 transition-colors hover:text-foreground"
-                    >
-                      <Archive className="size-3.5" strokeWidth={1.8} /> {item.archivedAt ? '取消归档' : '归档'}
-                    </button>
-                  </div>
-
-                  {isOpen ? (
-                    <div className="mt-2.5 rounded-lg bg-muted/60 p-3">
-                      {item.latest ? (
-                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-meta tabular-nums text-muted-foreground">
-                          <span>最近 {item.latest.result === 'correct' ? '答对' : item.latest.result === 'wrong' ? '答错' : '未答'}</span>
-                          <span>选 {item.latest.answerLabels.join('、') || '—'}</span>
-                          <span>正确 {item.latest.correctLabels.join('、')}</span>
-                          {item.latest.missedLabels.length ? <span>漏选 {item.latest.missedLabels.join('、')}</span> : null}
-                          {item.latest.extraLabels.length ? <span>误选 {item.latest.extraLabels.join('、')}</span> : null}
-                          <span>作答 {item.attemptCount} ｜ 错 {item.wrongCount}</span>
-                          {item.unansweredCount > 0 ? <span>未答 {item.unansweredCount}</span> : null}
-                        </div>
-                      ) : null}
-                      <Textarea
-                        rows={2}
-                        value={notes[item.questionId] ?? ''}
-                        onChange={(event) => setNotes((prev) => ({ ...prev, [item.questionId]: event.target.value }))}
-                        placeholder="错因"
-                        className={cn('min-h-0 rounded-lg border-border bg-card', item.latest && 'mt-2.5')}
-                      />
-                      <div className="mt-2.5 flex flex-wrap items-center gap-3">
-                        <Button size="sm" className="px-3.5 font-semibold" onClick={() => void saveNote(item.questionId)} loading={savingNote === item.questionId}>
-                          保存
-                        </Button>
-                        <Link to={`/admin/questions/${item.questionId}`} className="text-meta text-muted-foreground transition-colors hover:text-foreground">
-                          编辑解析
-                        </Link>
-                        <button
-                          type="button"
-                          className="ml-auto text-meta text-muted-foreground transition-colors hover:text-foreground"
-                          onClick={() => setSetup({ kind: 'custom', paperId: item.paperId, questionIds: [item.questionId] })}
-                        >
-                          单题练习
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
+                  <p className="line-clamp-2 text-title font-semibold leading-6 text-foreground">{item.stem}</p>
+                  <p className="mt-1 truncate text-meta tabular-nums text-muted-foreground">{metaLine.join(' ｜ ')}</p>
                 </div>
-              </div>
+                {selectMode ? (
+                  <span
+                    className={cn(
+                      'mt-1 flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                      checked ? 'border-foreground bg-foreground text-background' : 'border-border text-transparent',
+                    )}
+                  >
+                    <Check className="size-3" strokeWidth={3} />
+                  </span>
+                ) : (
+                  <ChevronRight className="mt-1 size-4 shrink-0 text-muted-foreground/50" strokeWidth={1.8} />
+                )}
+              </button>
             );
           })}
         </div>
       ) : null}
 
-      {hasMore ? (
-        <div className="mt-6 text-center">
-          <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} loading={loading}>
-            加载更多
-          </Button>
+      <Pagination page={page} pageSize={20} total={total} onChange={setPage} className="mb-1" />
+
+      <div className="h-24 sm:h-28" aria-hidden />
+
+      <div className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-phone bg-background px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-0 sm:pb-3">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent"
+        />
+        <div className="app-card flex items-stretch gap-2 p-2">
+          <button
+            type="button"
+            disabled={!selectMode}
+            onClick={() => setSelected((prev) => (prev.length === items.length ? [] : items.map((item) => item.questionId)))}
+            className="h-11 flex-1 rounded-xl border border-border text-label text-foreground transition-[transform,background-color] duration-150 hover:bg-muted/60 active:scale-[0.98] disabled:opacity-30"
+          >
+            {selected.length > 0 && selected.length === items.length ? '取消全选' : '全选'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectMode((value) => !value);
+              setSelected([]);
+            }}
+            className={cn(
+              'h-11 flex-1 rounded-xl border text-label transition-[transform,background-color] duration-150 active:scale-[0.98]',
+              selectMode ? 'border-foreground bg-foreground font-semibold text-background' : 'border-border text-foreground',
+            )}
+          >
+            {selectMode ? '退出选择' : '开启选择'}
+          </button>
+          <button
+            type="button"
+            disabled={!selectMode || selected.length === 0}
+            onClick={() =>
+              setSetup({
+                kind: 'custom',
+                paperId: selectedPaperIds.length === 1 ? selectedPaperIds[0] : undefined,
+                questionIds: selected,
+              })
+            }
+            className="h-11 flex-[4] rounded-xl bg-foreground text-body font-semibold text-background transition-[transform,opacity] duration-150 hover:opacity-90 active:scale-[0.98] disabled:opacity-30"
+          >
+            组卷{selected.length ? ` ${selected.length}` : ''}
+          </button>
         </div>
-      ) : null}
+      </div>
 
       <Modal
         open={showFilters}
@@ -401,6 +357,19 @@ export default function MistakesPage() {
               ))}
             </Select>
           </FilterRow>
+          <FilterRow label="章节">
+            <Select
+              value={filters.chapter}
+              onChange={(event) => patchFilters({ chapter: event.target.value, kpId: '' })}
+              className="h-9 w-40 rounded-lg border-border"
+              aria-label="章节"
+            >
+              <option value="">全部章节</option>
+              {Array.from(new Set((meta.data?.kps ?? []).map((kp) => kp.category).filter(Boolean))).map((category) => (
+                <option key={category} value={category}>{category}</option>
+              ))}
+            </Select>
+          </FilterRow>
           <FilterRow label="考点">
             <Select
               value={filters.kpId}
@@ -409,20 +378,12 @@ export default function MistakesPage() {
               aria-label="考点"
             >
               <option value="">全部考点</option>
-              {(meta.data?.kps ?? []).map((kp) => (
-                <option key={kp.id} value={kp.id}>{kp.name}</option>
-              ))}
+              {(meta.data?.kps ?? [])
+                .filter((kp) => !filters.chapter || kp.category === filters.chapter)
+                .map((kp) => (
+                  <option key={kp.id} value={kp.id}>{kp.name}</option>
+                ))}
             </Select>
-          </FilterRow>
-          <FilterRow label="错误次数 ≥">
-            <Input
-              type="number"
-              min={0}
-              value={filters.minErrors}
-              onChange={(event) => patchFilters({ minErrors: event.target.value })}
-              className="h-9 w-16 rounded-lg border-border px-2 text-right tabular-nums"
-              aria-label="错误次数下限"
-            />
           </FilterRow>
           <FilterRow label="题型">
             <div className="flex gap-1 rounded-md border border-border p-0.5">
@@ -468,16 +429,7 @@ export default function MistakesPage() {
               ))}
             </div>
           </FilterRow>
-          <FilterRow label="纳入“侥幸”" hint="把自评侥幸的题也算进来">
-            <Switch checked={filters.includeLucky} onCheckedChange={(value) => patchFilters({ includeLucky: value })} aria-label="纳入侥幸" />
-          </FilterRow>
-          <FilterRow label="纳入“不会”" hint="把自评不会的题也算进来">
-            <Switch checked={filters.includeDontKnow} onCheckedChange={(value) => patchFilters({ includeDontKnow: value })} aria-label="纳入不会" />
-          </FilterRow>
-          <FilterRow label="纳入未答" hint="把没有作答的题也算进来">
-            <Switch checked={filters.includeUnanswered} onCheckedChange={(value) => patchFilters({ includeUnanswered: value })} aria-label="纳入未答" />
-          </FilterRow>
-          <FilterRow label="显示已归档" hint="包括已经归档的错题">
+          <FilterRow label="显示已归档">
             <Switch checked={filters.includeArchived} onCheckedChange={(value) => patchFilters({ includeArchived: value })} aria-label="显示已归档" />
           </FilterRow>
         </div>
@@ -495,12 +447,11 @@ export default function MistakesPage() {
           questionCount={setup.questionIds?.length ?? total}
           defaultDuration={papers.find((paper) => paper.id === setup.paperId)?.default_duration_minutes}
           scopeLabel={setup.kind === 'mistakes' ? `${scopeLabel} · ${total} 题` : undefined}
-          initialInclude={{ lucky: filters.includeLucky, dontKnow: filters.includeDontKnow, unanswered: filters.includeUnanswered }}
+          initialInclude={{ lucky: filters.includeLucky, dontKnow: filters.includeDontKnow }}
           initialQuestionType={filters.type}
         />
       ) : null}
 
-      {historyId !== null ? <QuestionHistoryModal open questionId={historyId} onClose={() => setHistoryId(null)} /> : null}
     </PageShell>
   );
 }

@@ -26,6 +26,8 @@ export { Skeleton } from './skeleton';
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './tooltip';
 export { Popover, PopoverTrigger, PopoverContent } from './popover';
 export { Progress } from './progress';
+export { OverlayScroll } from './overlay-scroll';
+export { Pagination } from './pagination';
 export { Modal, ConfirmDialog } from './responsive-dialog';
 export { Field, Select, Segmented, CheckRow, Toggle } from './form-controls';
 export { LoadingState, ErrorState, EmptyState, SectionTitle } from './states';

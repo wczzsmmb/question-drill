@@ -36,6 +36,7 @@ export interface CardInput {
 
 export interface CardFilter {
   type?: string;
+  excludeTypes?: string[];
   studyRequirement?: string;
   knowledgePointId?: number;
   paperId?: number;
@@ -135,6 +136,10 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
     cond.push('c.type = ?');
     params.push(filter.type);
   }
+  if (filter.excludeTypes && filter.excludeTypes.length > 0) {
+    cond.push(`c.type NOT IN (${filter.excludeTypes.map(() => '?').join(',')})`);
+    params.push(...filter.excludeTypes);
+  }
   if (filter.studyRequirement && filter.studyRequirement !== 'all') {
     cond.push('c.study_requirement = ?');
     params.push(filter.studyRequirement);
@@ -169,9 +174,10 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
     const selfLevel = filter.source === 'lucky' ? 'lucky' : filter.source === 'dontknow' ? 'dont_know' : null;
     if (selfLevel) {
       cond.push(
-        `EXISTS (SELECT 1 FROM card_questions cq WHERE cq.card_id=c.id AND EXISTS (
-          SELECT 1 FROM self_assessments sa WHERE sa.question_id=cq.question_id AND sa.level=?
-            AND sa.id=(SELECT MAX(sa2.id) FROM self_assessments sa2 WHERE sa2.question_id=cq.question_id)))`,
+        `EXISTS (SELECT 1 FROM card_questions cq WHERE cq.card_id=c.id AND COALESCE(
+          (SELECT m.level FROM question_marks m WHERE m.question_id=cq.question_id),
+          (SELECT sa.level FROM self_assessments sa WHERE sa.question_id=cq.question_id ORDER BY sa.id DESC LIMIT 1)
+        ) = ?)`,
       );
       params.push(selfLevel);
     } else {

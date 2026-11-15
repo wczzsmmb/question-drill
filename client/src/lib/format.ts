@@ -16,6 +16,13 @@ export function fmtShortDate(iso: string | null | undefined): string {
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+export function fmtShortDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function fmtDuration(ms: number | null | undefined): string {
   const total = Math.max(0, Math.floor((ms ?? 0) / 1000));
   const h = Math.floor(total / 3600);

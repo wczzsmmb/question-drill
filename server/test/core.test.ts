@@ -689,3 +689,72 @@ describe('题库管理、备份与恢复', () => {
     expect(noConfirm.status).toBe(400);
   });
 });
+
+describe('设置：顶部标题与倒计时', () => {
+  it('默认显示日期，可切换为倒计时并校验目标格式', async () => {
+    const initial = await api(ctx, 'GET', '/api/settings');
+    expect(initial.status).toBe(200);
+    expect(initial.body.headerMode).toBe('date');
+    expect(initial.body.headerTarget).toBe('');
+    expect(initial.body.soundEnabled).toBe(true);
+
+    expect(initial.body.readingLineHeight).toBe(1.72);
+    expect(initial.body.readingLetterSpacing).toBe(0);
+
+    const spaced = await api(ctx, 'PUT', '/api/settings', { readingLineHeight: 1.9, readingLetterSpacing: 0.03 });
+    expect(spaced.status).toBe(200);
+    expect(spaced.body.readingLineHeight).toBe(1.9);
+    expect(spaced.body.readingLetterSpacing).toBe(0.03);
+    for (const bad of [{ readingLineHeight: 0.5 }, { readingLineHeight: 3 }, { readingLetterSpacing: -1 }, { readingLetterSpacing: 0.5 }]) {
+      expect((await api(ctx, 'PUT', '/api/settings', bad)).status).toBe(400);
+    }
+
+    const muted = await api(ctx, 'PUT', '/api/settings', { soundEnabled: false });
+    expect(muted.status).toBe(200);
+    expect(muted.body.soundEnabled).toBe(false);
+    expect((await api(ctx, 'GET', '/api/settings')).body.soundEnabled).toBe(false);
+
+    const saved = await api(ctx, 'PUT', '/api/settings', {
+      headerMode: 'countdown',
+      headerLabel: '距离考研还有',
+      headerTarget: '2026-12-19',
+      headerDoneText: '开考了',
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body.headerMode).toBe('countdown');
+    expect(saved.body.headerTarget).toBe('2026-12-19');
+
+    const daily = await api(ctx, 'PUT', '/api/settings', { headerTarget: '20:00' });
+    expect(daily.status).toBe(200);
+    expect(daily.body.headerTarget).toBe('20:00');
+    expect((await api(ctx, 'GET', '/api/settings')).body.headerTarget).toBe('20:00');
+
+    const withTime = await api(ctx, 'PUT', '/api/settings', { headerTarget: '2026-12-19T08:30' });
+    expect(withTime.status).toBe(200);
+
+    for (const bad of ['25:00', '2026-13-01', '2026-12-19T24:10', '明天', '12/19']) {
+      const rejected = await api(ctx, 'PUT', '/api/settings', { headerTarget: bad });
+      expect(rejected.status, bad).toBe(400);
+    }
+
+    const badMode = await api(ctx, 'PUT', '/api/settings', { headerMode: 'clock' });
+    expect(badMode.status).toBe(400);
+
+    const trimmed = await api(ctx, 'PUT', '/api/settings', { headerLabel: '  距离初试还有  ', headerDoneText: '  ' });
+    expect(trimmed.body.headerLabel).toBe('距离初试还有');
+    expect(trimmed.body.headerDoneText).toBe('已结束');
+
+    // 自定义内容
+    const custom = await api(ctx, 'PUT', '/api/settings', {
+      headerMode: 'custom',
+      headerText: '  肖四大题背第 3 遍  ',
+    });
+    expect(custom.status).toBe(200);
+    expect(custom.body.headerMode).toBe('custom');
+    expect(custom.body.headerText).toBe('肖四大题背第 3 遍');
+    expect((await api(ctx, 'GET', '/api/settings')).body.headerText).toBe('肖四大题背第 3 遍');
+
+    const longText = await api(ctx, 'PUT', '/api/settings', { headerText: '字'.repeat(60) });
+    expect(longText.body.headerText.length).toBe(40);
+  });
+});

@@ -19,7 +19,7 @@ const TabsTrigger = React.forwardRef<
     className={cn(
       'relative inline-flex items-center justify-center whitespace-nowrap px-0.5 pb-2.5 text-[15px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50',
       'data-[state=active]:font-semibold data-[state=active]:text-foreground',
-      'data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:-bottom-px data-[state=active]:after:h-[3px] data-[state=active]:after:rounded-t-sm data-[state=active]:after:bg-primary',
+      'data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:-bottom-px data-[state=active]:after:h-[3px] data-[state=active]:after:rounded-t-sm data-[state=active]:after:bg-foreground',
       className,
     )}
     {...props}

@@ -50,8 +50,8 @@ export interface QuestionSnapshot {
 export type SelfLevel = 'understand' | 'lucky' | 'dont_know';
 
 export const SELF_LEVEL_LABELS: Record<SelfLevel, string> = {
-  understand: '理解',
-  lucky: '侥幸',
+  understand: '掌握',
+  lucky: '模糊',
   dont_know: '不会',
 };
 

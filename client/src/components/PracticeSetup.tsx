@@ -5,11 +5,12 @@ import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import type { FeedbackMode, SessionKind, SessionSummary } from '../types';
 import { Button } from './ui/button';
-import { Input } from './ui/form-controls';
 import { Modal } from './ui/responsive-dialog';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
 import { Switch } from './ui/switch';
 import { cn } from '../lib/cn';
+
+const DURATION_PRESETS = [20, 25, 30, 40];
 
 export interface PracticeSetupProps {
   open: boolean;
@@ -30,15 +31,14 @@ export interface PracticeSetupProps {
 }
 
 export function PracticeSetupModal(props: PracticeSetupProps) {
-  const { settings, setFontSize } = useSettings();
+  const { settings } = useSettings();
   const { show } = useToast();
   const navigate = useNavigate();
   const [feedback, setFeedback] = useState<FeedbackMode>('whole_paper');
   const [questionOrder, setQuestionOrder] = useState<'original' | 'random'>('original');
   const [optionOrder, setOptionOrder] = useState<'original' | 'random'>('original');
   const [questionType, setQuestionType] = useState<'all' | 'single' | 'multi'>('all');
-  const [duration, setDuration] = useState(props.defaultDuration ?? settings.timerMinutes);
-  const [timed, setTimed] = useState(true);
+  const [duration, setDuration] = useState(props.defaultDuration ?? settings.timerMinutes);  const [timed, setTimed] = useState(true);
   const [includeLucky, setIncludeLucky] = useState(false);
   const [includeDontKnow, setIncludeDontKnow] = useState(false);
   const [includeUnanswered, setIncludeUnanswered] = useState(false);
@@ -116,12 +116,7 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
     >
       <div className="space-y-5 pb-1">
         <div>
-          <div className="truncate text-title font-semibold text-foreground">{props.paperTitle ?? '当前范围'}</div>
-          <div className="mt-0.5 text-label tabular-nums text-muted-foreground">
-            {props.kind === 'full'
-              ? `${props.questionCount ?? 0} 题 · ${props.maxScore ?? 0} 分`
-              : `${props.scopeLabel ?? '按当前范围组卷'}${props.questionIds ? ` · ${props.questionIds.length} 题` : ''}`}
-          </div>
+          <div className="text-[21px] font-semibold leading-8 tracking-tight text-foreground">{props.paperTitle ?? '当前范围'}</div>
         </div>
 
         {allowKindSwitch ? (
@@ -152,13 +147,13 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
           <RadioGroup
             value={feedback}
             onValueChange={(value) => setFeedback(value as FeedbackMode)}
-            className="mt-2.5 space-y-3"
+            className="mt-2 grid grid-cols-2 gap-2"
           >
-            <label className="flex cursor-pointer items-center gap-2.5 text-body text-foreground">
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-body text-foreground has-[[data-state=checked]]:border-foreground">
               <RadioGroupItem value="per_question" />
               逐题提交后
             </label>
-            <label className="flex cursor-pointer items-center gap-2.5 text-body text-foreground">
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-body text-foreground has-[[data-state=checked]]:border-foreground">
               <RadioGroupItem value="whole_paper" />
               整卷提交后
             </label>
@@ -178,40 +173,33 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
               onCheckedChange={(value) => setOptionOrder(value ? 'random' : 'original')}
             />
           </Row>
-          <Row label="提醒时间" bordered>
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="number"
-                min={1}
-                max={600}
-                value={duration}
-                disabled={!timed}
-                onChange={(event) => setDuration(Number(event.target.value))}
-                className="h-8 w-16 px-2 text-right tabular-nums"
-                aria-label="计时分钟数"
-              />
-              <span className="text-label text-muted-foreground">分钟</span>
+          <Row label="计时分钟" bordered>
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {DURATION_PRESETS.map((minutes) => {
+                const active = duration === minutes;
+                return (
+                  <button
+                    key={minutes}
+                    type="button"
+                    disabled={!timed}
+                    aria-pressed={active}
+                    onClick={() => setDuration(minutes)}
+                    className={cn(
+                      'h-8 min-w-[38px] rounded-lg border px-2 text-label tabular-nums transition-colors disabled:opacity-40',
+                      active
+                        ? 'border-foreground bg-foreground font-semibold text-background'
+                        : 'border-border text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {minutes}
+                  </button>
+                );
+              })}
+              <span className="self-center text-meta text-muted-foreground">分钟</span>
             </div>
           </Row>
           <Row label="不计时" bordered>
             <Switch checked={!timed} onCheckedChange={(value) => setTimed(!value)} />
-          </Row>
-          <Row label="字体大小" bordered>
-            <div className="flex items-center gap-2">
-              <span className="text-meta text-muted-foreground">A</span>
-              <input
-                type="range"
-                min={14}
-                max={24}
-                step={1}
-                value={settings.readingFontSize}
-                onChange={(event) => setFontSize(Number(event.target.value))}
-                aria-label="阅读字号"
-                className="h-1 w-28 cursor-pointer accent-[hsl(var(--primary))]"
-              />
-              <span className="text-heading text-muted-foreground">A</span>
-              <span className="w-5 text-right text-label tabular-nums text-foreground">{settings.readingFontSize}</span>
-            </div>
           </Row>
         </div>
 
@@ -241,7 +229,7 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
             <Row label="叠加标记题" bordered>
               <span className="text-meta text-muted-foreground">可多选</span>
             </Row>
-            <Row label="侥幸" bordered>
+            <Row label="模糊" bordered>
               <Switch checked={includeLucky} onCheckedChange={setIncludeLucky} />
             </Row>
             <Row label="不会" bordered>

@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { BookOpen, Check, ChevronLeft, History, Layers, Minus, Plus, Settings, TriangleAlert, WifiOff, X } from 'lucide-react';
+import { Check, ChevronLeft, Megaphone, Minus, Plus, Settings, WifiOff, X } from 'lucide-react';
 import { useOnline } from '../api/hooks';
 import { useSettings } from '../context/SettingsContext';
+import { useNow } from '../hooks/use-now';
+import { resolveHeaderDisplay } from '../lib/headerDisplay';
+import { useHasNotice } from '../lib/notice';
 import { cn } from '../lib/cn';
 import type { SessionStatus } from '../types';
 import { Badge } from './ui/badge';
@@ -27,8 +30,8 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        'z-20 -mx-4 mb-4 flex items-center gap-1.5 border-b border-border bg-card px-2 py-2 sm:-mx-8 sm:px-4',
-        sticky && 'sticky top-0',
+        'z-20 mb-2.5 flex items-center gap-1.5 rounded-2xl bg-card px-2 py-2 shadow-[0_1px_2px_rgb(20_20_25/0.04),0_10px_30px_-22px_rgb(20_20_25/0.45)]',
+        sticky && 'sticky top-2',
         border && 'border-b border-border',
       )}
     >
@@ -79,9 +82,8 @@ export function PageShell({
       <div className="app-shell-raised">
         <main
           className={cn(
-            'mx-auto w-full px-4 pb-16 pt-5 sm:px-8 sm:pt-7',
-            'min-h-dvh sm:min-h-[calc(100dvh-4rem)]',
-            wide ? 'max-w-[900px]' : 'max-w-content',
+            'mx-auto w-full px-3.5 pb-10 pt-3.5 sm:px-0',
+            wide ? 'max-w-phone' : 'max-w-phone',
             className,
           )}
         >
@@ -147,38 +149,52 @@ export function OfflineBanner() {
 
 const NAV = [
   { to: '/', label: '试卷', match: (p: string) => p === '/' || p.startsWith('/papers') || p.startsWith('/practice') },
-  { to: '/mistakes', label: '错题', match: (p: string) => p.startsWith('/mistakes') },
-  { to: '/cards', label: '背诵', match: (p: string) => p.startsWith('/cards') || p.startsWith('/study') },
+  { to: '/mistakes', label: '试题', match: (p: string) => p.startsWith('/mistakes') },
+  { to: '/cards', label: '知识点', match: (p: string) => p.startsWith('/cards') || p.startsWith('/study') },
   { to: '/records', label: '记录', match: (p: string) => p.startsWith('/records') },
 ];
 
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-
-function todayLabel() {
-  const now = new Date();
-  return `${now.getMonth() + 1}月${now.getDate()}日 ${WEEKDAYS[now.getDay()]}`;
-}
-
 export function AppNav() {
   const location = useLocation();
+  const { settings } = useSettings();
+  const now = useNow();
+  const hasNotice = useHasNotice();
+  const headline = resolveHeaderDisplay(settings, now);
   return (
-    <header className="mb-6">
+    <header className="app-card mb-3 px-4 py-4">
       <div className="flex items-center justify-between gap-3">
-        <p className="text-meta tabular-nums text-muted-foreground">{todayLabel()}</p>
-        <Link
-          to="/settings"
-          aria-label="设置"
+        <p
           className={cn(
-            '-mr-1 rounded-md p-1 transition-colors',
-            location.pathname.startsWith('/settings') || location.pathname.startsWith('/stats')
-              ? 'text-foreground'
-              : 'text-muted-foreground hover:text-foreground',
+            'min-w-0 flex-1 truncate text-title font-medium tabular-nums tracking-tight',
+            headline.done ? 'text-muted-foreground' : 'text-foreground',
           )}
+          title={headline.text}
         >
-          <Settings className="size-[18px]" strokeWidth={1.8} />
-        </Link>
+          {headline.text}
+        </p>
+        <div className="-mr-1.5 flex shrink-0 items-center">
+          {hasNotice ? (
+            <button
+              type="button"
+              aria-label="公告"
+              title="公告"
+              onClick={() => window.dispatchEvent(new Event('kaoyan:notice'))}
+              className="group inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-[transform,background-color,color] duration-150 hover:bg-muted/70 hover:text-foreground active:scale-95"
+            >
+              <Megaphone className="size-[18px]" strokeWidth={1.8} />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-label="设置"
+            onClick={() => window.dispatchEvent(new Event('kaoyan:settings'))}
+            className="group inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-[transform,background-color,color] duration-150 hover:bg-muted/70 hover:text-foreground active:scale-95"
+          >
+            <Settings className="size-[18px]" strokeWidth={1.8} />
+          </button>
+        </div>
       </div>
-      <nav className="mt-2.5 grid grid-cols-4 gap-2" aria-label="主导航">
+      <nav className="mt-3.5 grid grid-cols-4 gap-2.5" aria-label="主导航">
         {NAV.map((item) => {
           const active = item.match(location.pathname);
           return (
@@ -187,10 +203,10 @@ export function AppNav() {
               to={item.to}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'flex h-10 items-center justify-center rounded-lg border text-body transition-colors',
+                'flex h-11 items-center justify-center rounded-xl border text-body transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97]',
                 active
-                  ? 'border-primary bg-primary/[0.06] font-medium text-primary'
-                  : 'border-border text-muted-foreground hover:text-foreground',
+                  ? 'border-foreground bg-foreground font-semibold text-background'
+                  : 'border-border bg-card text-muted-foreground hover:bg-muted/70 hover:text-foreground',
               )}
             >
               {item.label}
@@ -218,8 +234,8 @@ export function SessionStatusBadge({ status }: { status: SessionStatus }) {
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 text-meta text-primary">
-      <span className="size-1.5 rounded-full bg-primary" /> 进行中
+    <span className="inline-flex items-center gap-1 text-meta text-foreground">
+      <span className="size-1.5 rounded-full bg-foreground" /> 进行中
     </span>
   );
 }

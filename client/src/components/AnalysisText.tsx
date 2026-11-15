@@ -144,7 +144,7 @@ export function AnalysisText({
                   title={`${SEMANTIC_ROLE_LABELS[roleOf(segment.mark)] ?? ''}${segment.mark.reason ? '：' + segment.mark.reason : ''}${segment.mark.note ? '｜' + segment.mark.note : ''}`}
                   className={cn(
                     'annotation-mark rounded-[2px] px-[1px]',
-                    segment.mark.note && 'decoration-dotted underline decoration-primary/40 underline-offset-2',
+                    segment.mark.note && 'decoration-dotted underline decoration-foreground/40 underline-offset-2',
                   )}
                   style={(() => {
                     if (segment.mark.color === 'bold') {

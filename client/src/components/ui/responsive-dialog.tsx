@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { Button } from './button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './dialog';
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from './sheet';
+import { OverlayScroll } from './overlay-scroll';
 
 interface ModalProps {
   open: boolean;
@@ -25,7 +26,9 @@ export function Modal({ open, onClose, title, children, footer, wide, className 
           <SheetHeader>
             <SheetTitle>{title ?? '选项'}</SheetTitle>
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div>
+          <OverlayScroll className="min-h-0 flex-1" innerClassName="px-5 pb-4">
+            {children}
+          </OverlayScroll>
           {footer ? <SheetFooter className="[&>button]:flex-1">{footer}</SheetFooter> : null}
         </SheetContent>
       </Sheet>
@@ -34,11 +37,13 @@ export function Modal({ open, onClose, title, children, footer, wide, className 
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className={cn(wide ? 'max-w-2xl' : 'max-w-lg', className)}>
+      <DialogContent className={cn(wide ? 'max-w-2xl' : 'max-w-phone', className)}>
         <DialogHeader>
           <DialogTitle>{title ?? '选项'}</DialogTitle>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-2">{children}</div>
+        <OverlayScroll className="min-h-0 flex-1" innerClassName="px-6 pb-2">
+          {children}
+        </OverlayScroll>
         {footer ? <DialogFooter className="sm:[&>button]:flex-none [&>button]:flex-1">{footer}</DialogFooter> : <div className="h-4" />}
       </DialogContent>
     </Dialog>

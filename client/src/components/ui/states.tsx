@@ -21,7 +21,7 @@ export function LoadingState({ lines = 4, label = '加载中' }: { lines?: numbe
 
 export function ErrorState({ error, onRetry }: { error: Error; onRetry?: () => void }) {
   return (
-    <div className="flex flex-col items-center rounded-lg border border-border bg-card px-5 py-8 text-center">
+    <div className="flex flex-col items-center px-5 py-6 text-center">
       <AlertCircle className="mb-2 size-5 text-destructive" />
       <p className="text-label leading-6 text-foreground">{error.message}</p>
       {onRetry ? (
@@ -45,7 +45,7 @@ export function EmptyState({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center rounded-lg border border-dashed border-border px-5 py-10 text-center">
+    <div className="flex flex-col items-center border-dashed px-5 py-8 text-center">
       <div className="mb-2.5 flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground/70">
         {icon ?? <Inbox className="size-4" />}
       </div>

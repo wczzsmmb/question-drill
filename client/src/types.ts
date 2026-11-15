@@ -6,8 +6,8 @@ export type CardType = 'qa' | 'cloze' | 'compare' | 'trap';
 export type CardRating = 'again' | 'hard' | 'good';
 
 export const SELF_LEVEL_LABELS: Record<SelfLevel, string> = {
-  understand: '理解',
-  lucky: '侥幸',
+  understand: '掌握',
+  lucky: '模糊',
   dont_know: '不会',
 };
 
@@ -581,7 +581,24 @@ export interface QuestionHistory {
   }[];
   note: string;
   archivedAt: string | null;
+  selfLevel: SelfLevel | null;
   knowledgePoints: { id: number; name: string; category: string }[];
+}
+
+/** 题目管理视图（GET /questions/:id），题目详情页用它做唯一可编辑入口 */
+export interface QuestionAdmin {
+  id: number;
+  number: number;
+  type: 'single' | 'multi';
+  stem: string;
+  score: number;
+  image_url: string | null;
+  defaultAnalysis: string;
+  personalAnalysis: { content: string; version: number; updatedAt: string } | null;
+  options: { id: number; label: string; content: string; is_correct: boolean }[];
+  knowledgePoints: { id: number; name: string; category: string }[];
+  paper: { id: number; fullName: string; collectionId: number; collectionName: string };
+  cards: { id: number; type: CardType; title: string }[];
 }
 
 export interface CompareItem {
@@ -661,10 +678,26 @@ export interface CardDraft {
 
 export interface AppSettings {
   readingFontSize: number;
+  /** 正文行距（倍数） */
+  readingLineHeight: number;
+  /** 正文字间距（em） */
+  readingLetterSpacing: number;
   timerMinutes: number;
   autoPauseOnHidden: boolean;
   reviewIntervals: { again: number; hard: number; good: number[] };
   showDemoNotice: boolean;
+  /** 答题、交卷提示音 */
+  soundEnabled: boolean;
+  /** 首页顶部那一行：日期或倒计时 */
+  headerMode: 'date' | 'countdown' | 'custom';
+  /** 倒计时前缀，如「距离考研还有」 */
+  headerLabel: string;
+  /** 倒计时目标：`2026-12-19`、`2026-12-19T08:30` 或每日时刻 `20:00` */
+  headerTarget: string;
+  /** 倒计时到期后的文案 */
+  headerDoneText: string;
+  /** 自定义内容 */
+  headerText: string;
 }
 
 export interface Stats {

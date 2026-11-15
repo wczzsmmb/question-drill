@@ -6,6 +6,7 @@ import {
   getMistakeStats,
   questionHistory,
   saveMistakeNote,
+  saveQuestionSelfLevel,
 } from '../services/mistakeService.js';
 import {
   acknowledgeCardSource,
@@ -76,6 +77,12 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
     return saveMistakeNote(db(), id, body.content);
   });
 
+  app.put('/mistakes/question/:id/self-level', (req) => {
+    const id = requireNum((req.params as { id: string }).id, '题目');
+    const body = parse(z.object({ level: z.enum(['understand', 'lucky', 'dont_know']).nullable() }), req.body);
+    return saveQuestionSelfLevel(db(), id, body.level);
+  });
+
   app.post('/mistakes/question/:id/archive', (req) => {
     const id = requireNum((req.params as { id: string }).id, '题目');
     const body = parse(z.object({ archived: z.boolean() }), req.body);
@@ -86,6 +93,7 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
     const q = req.query as Record<string, string>;
     return listCards(db(), {
       type: q.type,
+      excludeTypes: q.excludeTypes ? q.excludeTypes.split(',').filter(Boolean) : undefined,
       studyRequirement: q.studyRequirement,
       knowledgePointId: num(q.knowledgePointId),
       paperId: num(q.paperId),

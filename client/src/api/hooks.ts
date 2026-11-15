@@ -21,6 +21,16 @@ export function useAsync<T>(loader: () => Promise<T>, deps: unknown[] = []) {
     }
   }, []);
 
+  /** 静默刷新：不进入 loading、不重挂组件，适合保存后同步数据 */
+  const refresh = useCallback(async () => {
+    try {
+      const result = await loaderRef.current();
+      if (alive.current) setData(result);
+    } catch (err) {
+      if (alive.current) setError(err as Error);
+    }
+  }, []);
+
   useEffect(() => {
     alive.current = true;
     void reload();
@@ -30,7 +40,7 @@ export function useAsync<T>(loader: () => Promise<T>, deps: unknown[] = []) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
-  return { data, loading, error, reload, setData };
+  return { data, loading, error, reload, refresh, setData };
 }
 
 export function useOnline() {

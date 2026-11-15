@@ -523,6 +523,17 @@ CREATE INDEX IF NOT EXISTS idx_revisions_question ON content_revisions(question_
 UPDATE annotations SET color = 'blue' WHERE color = 'yellow';
 `,
   },
+  {
+    version: 7,
+    name: 'question-self-marks',
+    sql: `
+CREATE TABLE IF NOT EXISTS question_marks (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  level TEXT,
+  updated_at TEXT NOT NULL
+);
+`,
+  },
 ];
 
-export const LATEST_VERSION = migrations[migrations.length - 1].version;
+export const LATEST_VERSION = migrations.reduce((max, m) => Math.max(max, m.version), 0);

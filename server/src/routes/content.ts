@@ -34,7 +34,7 @@ import {
   updateAnnotation,
 } from '../services/annotationService.js';
 import { paperSessionOverview, listRecords } from '../services/recordService.js';
-import { listMistakes, getMistakeStats, questionHistory } from '../services/mistakeService.js';
+import { listMistakes, listQuestions, getMistakeStats, questionHistory } from '../services/mistakeService.js';
 import { relatedCardsForQuestion } from '../services/cardService.js';
 import { bool, num, requireNum, type AppContext } from './context.js';
 
@@ -200,6 +200,25 @@ export function contentRoutes(app: FastifyInstance, ctx: AppContext) {
       .all(term, term, limit);
   });
 
+  app.get('/questions', (req) => {
+    const q = req.query as Record<string, string>;
+    return listQuestions(db(), {
+      collectionId: num(q.collectionId),
+      paperId: num(q.paperId),
+      chapter: q.chapter || undefined,
+      knowledgePointId: num(q.knowledgePointId),
+      questionType: (q.questionType as 'single' | 'multi' | 'all') ?? 'all',
+      selfLevel: (q.selfLevel as 'understand' | 'lucky' | 'dont_know') ?? null,
+      includeUnanswered: bool(q.includeUnanswered),
+      includeArchived: bool(q.includeArchived),
+      includeAll: bool(q.all),
+      wrongOnly: q.wrongOnly === undefined ? undefined : bool(q.wrongOnly),
+      search: q.search,
+      page: num(q.page),
+      pageSize: num(q.pageSize),
+    });
+  });
+
   app.get('/questions/:id', (req) => {
     const id = requireNum((req.params as { id: string }).id, '题目');
     return getQuestionAdmin(db(), id);
@@ -353,6 +372,7 @@ export function contentRoutes(app: FastifyInstance, ctx: AppContext) {
       collectionId: num(q.collectionId),
       paperId: num(q.paperId),
       knowledgePointId: num(q.knowledgePointId),
+      chapter: q.chapter || undefined,
       questionType: (q.questionType as 'single' | 'multi' | 'all') ?? 'all',
       minErrors: num(q.minErrors),
       selfLevel: (q.selfLevel as 'understand' | 'lucky' | 'dont_know') ?? null,

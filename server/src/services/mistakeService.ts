@@ -6,6 +6,7 @@ export interface MistakeFilter {
   collectionId?: number;
   paperId?: number;
   knowledgePointId?: number;
+  chapter?: string;
   questionType?: 'single' | 'multi' | 'all';
   minErrors?: number;
   selfLevel?: SelfLevel | null;
@@ -57,6 +58,12 @@ function buildWhere(filter: MistakeFilter): { where: string; params: unknown[] }
     );
     params.push(filter.knowledgePointId);
   }
+  if (filter.chapter) {
+    cond.push(
+      'EXISTS (SELECT 1 FROM question_knowledge qk JOIN knowledge_points k ON k.id = qk.knowledge_point_id WHERE qk.question_id = q.id AND k.category = ?)',
+    );
+    params.push(filter.chapter);
+  }
   if (filter.questionType && filter.questionType !== 'all') {
     cond.push('q.type = ?');
     params.push(filter.questionType);
@@ -79,15 +86,23 @@ function buildWhere(filter: MistakeFilter): { where: string; params: unknown[] }
 }
 
 function baseCte(scopeSql: string, sessionId?: number): { sql: string; params: number[] } {
-  const selfSql = sessionId
-    ? `self AS (
-        SELECT sa.question_id, sa.level, sa.created_at FROM self_assessments sa
+  const assessmentSql = sessionId
+    ? `SELECT sa.question_id, sa.level, sa.created_at, sa.id AS rid FROM self_assessments sa
         JOIN (SELECT session_question_id, MAX(id) AS mid FROM self_assessments WHERE session_id = ? GROUP BY session_question_id) latest
-          ON latest.mid = sa.id
-      )`
-    : `self AS (
-        SELECT sa.question_id, sa.level, sa.created_at FROM self_assessments sa
-        JOIN (SELECT question_id, MAX(id) AS mid FROM self_assessments GROUP BY question_id) latest ON latest.mid = sa.id
+          ON latest.mid = sa.id`
+    : `SELECT sa.question_id, sa.level, sa.created_at, sa.id AS rid FROM self_assessments sa
+        JOIN (SELECT question_id, MAX(id) AS mid FROM self_assessments GROUP BY question_id) latest ON latest.mid = sa.id`;
+  // 标记表（试题详情页直接改的自评）优先于练习里的自评
+  const selfSql = `self AS (
+        SELECT question_id, level, created_at FROM (
+          SELECT question_id, level, created_at,
+            ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY src DESC, created_at DESC, rid DESC) AS rn
+          FROM (
+            SELECT question_id, level, updated_at AS created_at, 1 AS src, 0 AS rid FROM question_marks
+            UNION ALL
+            SELECT question_id, level, created_at, 0 AS src, rid FROM (${assessmentSql})
+          )
+        ) WHERE rn = 1
       )`;
   return {
     sql: `
@@ -170,6 +185,88 @@ export function selectMistakeQuestionIds(db: DB, filter: MistakeFilter): number[
     )
     .all(...scope.params, ...cte.params, ...params) as { question_id: number }[];
   return rows.map((r) => r.question_id);
+}
+
+export function listQuestions(db: DB, filter: MistakeFilter & { wrongOnly?: boolean; includeAll?: boolean }) {
+  const cte = baseCte('', undefined);
+  const cond: string[] = [];
+  const params: unknown[] = [];
+  if (filter.selfLevel) {
+    cond.push('self.level = ?');
+    params.push(filter.selfLevel);
+  } else if (filter.wrongOnly !== false) {
+    cond.push('COALESCE(agg.wrong_count, 0) > 0');
+  }
+  if (filter.includeUnanswered) cond.push('COALESCE(agg.unanswered_count, 0) > 0');
+  if (filter.paperId) {
+    cond.push('p.id = ?');
+    params.push(filter.paperId);
+  }
+  if (filter.collectionId) {
+    cond.push('p.collection_id = ?');
+    params.push(filter.collectionId);
+  }
+  if (filter.chapter) {
+    cond.push(
+      'EXISTS (SELECT 1 FROM question_knowledge qk JOIN knowledge_points k ON k.id = qk.knowledge_point_id WHERE qk.question_id = q.id AND k.category = ?)',
+    );
+    params.push(filter.chapter);
+  }
+  if (filter.knowledgePointId) {
+    cond.push(
+      'EXISTS (SELECT 1 FROM question_knowledge qk WHERE qk.question_id = q.id AND qk.knowledge_point_id = ?)',
+    );
+    params.push(filter.knowledgePointId);
+  }
+  if (filter.questionType && filter.questionType !== 'all') {
+    cond.push('q.type = ?');
+    params.push(filter.questionType);
+  }
+  if (filter.search?.trim()) {
+    cond.push('(q.stem LIKE ? OR p.full_name LIKE ?)');
+    const like = `%${filter.search.trim()}%`;
+    params.push(like, like);
+  }
+  if (!filter.includeArchived) {
+    cond.push('(ma.question_id IS NULL OR (glw.last_wrong_at IS NOT NULL AND glw.last_wrong_at > ma.archived_at))');
+  }
+  const where = cond.length ? `WHERE ${cond.join(' AND ')}` : '';
+  const page = Math.max(filter.page ?? 1, 1);
+  const pageSize = Math.min(Math.max(filter.pageSize ?? 20, 1), 100);
+  const fromSql = `
+    FROM questions q
+    JOIN papers p ON p.id = q.paper_id
+    JOIN collections c ON c.id = p.collection_id
+    LEFT JOIN agg ON agg.question_id = q.id
+    LEFT JOIN self ON self.question_id = q.id
+    LEFT JOIN mistake_notes mn ON mn.question_id = q.id
+    LEFT JOIN mistake_archives ma ON ma.question_id = q.id
+    LEFT JOIN glw ON glw.question_id = q.id
+  `;
+  const total = (
+    db
+      .prepare(`${cte.sql} SELECT COUNT(*) AS n ${fromSql} ${where}`)
+      .get(...cte.params, ...params) as { n: number }
+  ).n;
+  const rows = db
+    .prepare(
+      `${cte.sql}
+       SELECT q.id AS question_id, q.stem, q.image_url, q.number, q.type, q.score,
+         p.id AS paper_id, p.full_name AS paper_name, p.collection_id, c.name AS collection_name,
+         COALESCE(agg.attempt_count, 0) AS attempt_count,
+         COALESCE(agg.wrong_count, 0) AS wrong_count,
+         COALESCE(agg.unanswered_count, 0) AS unanswered_count,
+         COALESCE(agg.correct_count, 0) AS correct_count,
+         agg.last_attempt_at, agg.last_wrong_at,
+         self.level AS self_level, mn.content AS note, ma.archived_at,
+         (SELECT GROUP_CONCAT(k.name, '、') FROM question_knowledge qk JOIN knowledge_points k ON k.id = qk.knowledge_point_id WHERE qk.question_id = q.id) AS kp_names
+       ${fromSql}
+       ${where}
+       ORDER BY p.id, q.number, q.id
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...cte.params, ...params, pageSize, (page - 1) * pageSize) as Record<string, unknown>[];
+  return { items: rows.map((r) => enrichMistake(db, r)), total, page, pageSize, hasMore: page * pageSize < total };
 }
 
 function enrichMistake(db: DB, r: Record<string, unknown>) {
@@ -287,8 +384,12 @@ export function questionHistory(db: DB, questionId: number) {
       'SELECT k.id, k.name, k.category FROM knowledge_points k JOIN question_knowledge qk ON qk.knowledge_point_id=k.id WHERE qk.question_id=? ORDER BY k.name',
     )
     .all(questionId);
+  const mark = db.prepare('SELECT level FROM question_marks WHERE question_id = ?').get(questionId) as
+    | { level: string | null }
+    | undefined;
   return {
     question: { ...question, options: options.map((o) => ({ ...o, is_correct: !!o.is_correct })) },
+    selfLevel: (mark?.level ?? (attempts[0]?.self_level as string | null) ?? null) as SelfLevel | null,
     attempts: attempts.map((a) => ({
       id: a.id,
       sessionId: a.sessionId,
@@ -336,6 +437,20 @@ export function saveMistakeNote(db: DB, questionId: number, content: string) {
      ON CONFLICT(question_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at`,
   ).run(questionId, content, nowIso());
   return { content };
+}
+
+export function saveQuestionSelfLevel(db: DB, questionId: number, level: SelfLevel | null) {
+  const q = db.prepare('SELECT id FROM questions WHERE id = ?').get(questionId);
+  if (!q) throw notFound('题目不存在');
+  if (level === null) {
+    db.prepare('DELETE FROM question_marks WHERE question_id = ?').run(questionId);
+    return { level: null };
+  }
+  db.prepare(
+    `INSERT INTO question_marks (question_id, level, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(question_id) DO UPDATE SET level=excluded.level, updated_at=excluded.updated_at`,
+  ).run(questionId, level, nowIso());
+  return { level };
 }
 
 export function archiveMistake(db: DB, questionId: number, archived: boolean) {

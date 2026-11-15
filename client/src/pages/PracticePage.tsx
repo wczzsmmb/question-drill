@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Check, ChevronLeft, ChevronUp, Clock3, LockKeyhole, MoreVertical, Pause, Play, RotateCw, Settings2, Flag, LogOut, X } from 'lucide-react';
+import { ChevronLeft, LockKeyhole, MoreVertical, Pause, Play, Flag, LogOut } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { AnswerCard } from '../components/AnswerCard';
 import { FontSizeControl } from '../components/Layout';
 import { QuestionAnalysis } from '../components/QuestionAnalysis';
+import { OverlayScroll } from '../components/ui/overlay-scroll';
 import { SelfAssessment } from '../components/SelfAssessment';
 import { Button } from '../components/ui/button';
-import { ConfirmDialog, Modal } from '../components/ui/responsive-dialog';
+import { ConfirmDialog } from '../components/ui/responsive-dialog';
 import { ErrorState, LoadingState } from '../components/ui/states';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
-import { Progress } from '../components/ui/progress';
-import { useSettings } from '../context/SettingsContext';
+import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { arraysEqual, beaconPost } from '../lib/net';
 import { clearSessionPending, pendingDrafts, queueDraft, removePending } from '../lib/pending';
+import { confirmToneSuppressed, doneToneSuppressed } from '../lib/sfx';
 import { cn } from '../lib/cn';
-import { SELF_LEVEL_LABELS, type PracticeQuestion, type PracticeView, type SelfLevel, type TimerState } from '../types';
+import { SELF_LEVEL_LABELS, type Card, type PracticeQuestion, type PracticeView, type SelfLevel, type TimerState } from '../types';
 import { fmtDuration } from '../lib/format';
 
 type DraftStatus = 'editing' | 'saving' | 'saved' | 'queued' | 'conflict';
@@ -49,7 +50,7 @@ export default function PracticePage() {
   const sessionId = Number(id);
   const navigate = useNavigate();
   const { show } = useToast();
-  const { settings } = useSettings();
+  const { settings, readingFont, readingBold, setReadingFont, setReadingBold } = useSettings();
   const { data, setData, loading, error, reload } = useAsync<PracticeView>(
     () => api.get(`/practice-sessions/${sessionId}`),
     [sessionId],
@@ -57,17 +58,19 @@ export default function PracticePage() {
 
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<number, number[]>>({});
-  const [statuses, setStatuses] = useState<Record<number, DraftStatus>>({});
+  const [, setStatuses] = useState<Record<number, DraftStatus>>({});
   const [conflicts, setConflicts] = useState<Record<number, DraftConflict>>({});
   const [timer, setTimer] = useState<LocalTimer | null>(null);
   const [clock, setClock] = useState(Date.now());
   const [cardOpen, setCardOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [confirm, setConfirm] = useState<{ kind: ConfirmKind; unanswered: number } | null>(null);
   const [busy, setBusy] = useState<'question' | 'paper' | 'complete' | 'abandon' | null>(null);
   const [selfBusy, setSelfBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [initialized, setInitialized] = useState(false);
+  const stemScrollRef = useRef<HTMLDivElement | null>(null);
+  const analysisRef = useRef<HTMLDivElement | null>(null);
+  const [relatedCards, setRelatedCards] = useState<Card[]>([]);
 
   const dataRef = useRef<PracticeView | null>(null);
   const answersRef = useRef<Record<number, number[]>>({});
@@ -303,11 +306,41 @@ export default function PracticePage() {
   useEffect(() => {
     if (!data) return;
     if (data.session.status === 'abandoned' || (data.session.status === 'completed' && data.questions.length > 0)) {
-      navigate(`/records/${sessionId}`, { replace: true });
+      navigate('/records', { replace: true });
     }
   }, [data, navigate, sessionId]);
 
-  // 心跳：按时间戳在服务端累计有效时间，断线不会把整段算入
+  // 本题关联的知识点卡
+  useEffect(() => {
+    if (!current?.reveal) {
+      setRelatedCards([]);
+      return;
+    }
+    let alive = true;
+    api
+      .get<Card[]>(`/questions/${current.questionId}/cards`)
+      .then((cards) => {
+        if (alive) setRelatedCards(cards);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [current?.questionId, current?.reveal]);
+
+  // 提交后把解析顶进可视区
+  useEffect(() => {
+    const scroller = stemScrollRef.current;
+    const target = analysisRef.current;
+    if (!scroller) return;
+    if (current?.reveal && target) {
+      const offset = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 8;
+      scroller.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' });
+    } else {
+      scroller.scrollTop = 0;
+    }
+  }, [current?.reveal, current?.id]);
+
   useEffect(() => {
     if (!data || data.session.status !== 'in_progress') return;
     const interval = window.setInterval(() => {
@@ -453,8 +486,6 @@ export default function PracticePage() {
     return data.questions.filter((q) => !q.submitted).length;
   }, [data, answers]);
 
-  const allSubmitted = data ? data.questions.every((q) => q.submitted) : false;
-
   async function flushAllDrafts() {
     if (!dataRef.current) return;
     cancelScheduledSave();
@@ -502,6 +533,7 @@ export default function PracticePage() {
       applyView(result.view);
       clearSessionPending(sessionId);
       setConfirm(null);
+      doneToneSuppressed();
       show('试卷已提交，答案已锁定', 'success');
       navigate(`/records/${sessionId}`, { replace: true });
     } catch (err) {
@@ -527,6 +559,7 @@ export default function PracticePage() {
       applyView(result.view);
       clearSessionPending(sessionId);
       setConfirm(null);
+      doneToneSuppressed();
       navigate(`/records/${sessionId}`, { replace: true });
     } catch (err) {
       closingRef.current = false;
@@ -534,6 +567,22 @@ export default function PracticePage() {
     } finally {
       setBusy(null);
     }
+  }
+
+  async function handleNext() {
+    if (!data || !current) return;
+    const perQuestion = data.session.feedback === 'per_question';
+    const isLast = current.position >= data.questions.length;
+    if (perQuestion && !current.submitted && (answersRef.current[current.id] ?? []).length > 0) {
+      await submitCurrentQuestion();
+      return;
+    }
+    if (!perQuestion) flushScheduledSave();
+    if (isLast) {
+      if (perQuestion) setConfirm({ kind: 'complete', unanswered: unansweredCount });
+      return;
+    }
+    goTo(current.position + 1);
   }
 
   async function doAbandon() {
@@ -544,7 +593,7 @@ export default function PracticePage() {
       await api.post(`/practice-sessions/${sessionId}/abandon`);
       clearSessionPending(sessionId);
       setConfirm(null);
-      navigate(`/records/${sessionId}`, { replace: true });
+      navigate('/records', { replace: true });
     } catch (err) {
       closingRef.current = false;
       show((err as Error).message, 'error');
@@ -574,6 +623,7 @@ export default function PracticePage() {
           dataRef.current = next;
           setData(next);
         }
+        confirmToneSuppressed();
         show(level ? `已标记为“${SELF_LEVEL_LABELS[level]}”` : '已清除掌握自评', 'success');
       } catch (err) {
         show((err as Error).message, 'error');
@@ -585,16 +635,15 @@ export default function PracticePage() {
   );
 
   const elapsed = timer ? timer.elapsedMs + (timer.running ? Math.max(0, clock - timer.syncedAt) : 0) : 0;
-  const limit = data?.timer.limitMs ?? null;
-  const overtime = limit !== null && elapsed > limit;
-  const remaining = limit !== null ? Math.max(0, limit - elapsed) : null;
   const paused = initialized && data?.session.status === 'in_progress' && timer !== null && !timer.running;
   if (loading) {
     return (
       <div className="app-bg">
-        <div className="app-shell-raised min-h-dvh sm:min-h-[calc(100dvh-4rem)]">
-          <div className="mx-auto w-full max-w-content px-4 py-6 sm:px-6">
-            <LoadingState lines={8} />
+        <div className="app-shell-raised min-h-dvh">
+          <div className="px-3 py-3">
+            <div className="app-card">
+              <LoadingState lines={8} />
+            </div>
           </div>
         </div>
       </div>
@@ -603,16 +652,18 @@ export default function PracticePage() {
   if (error) {
     return (
       <div className="app-bg">
-        <div className="app-shell-raised min-h-dvh sm:min-h-[calc(100dvh-4rem)]">
-          <div className="mx-auto w-full max-w-content px-4 py-4 sm:px-6">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ChevronLeft className="size-4" /> 返回
-            </Link>
-            <h1 className="mt-2 text-title font-semibold text-foreground">练习</h1>
-            <div className="mt-4">
+        <div className="app-shell-raised min-h-dvh">
+          <div className="space-y-2.5 px-3 py-3">
+            <div className="app-card">
+              <Link
+                to="/"
+                className="inline-flex items-center gap-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronLeft className="size-4" /> 返回
+              </Link>
+              <h1 className="mt-1 text-title font-semibold text-foreground">练习</h1>
+            </div>
+            <div className="app-card">
               <ErrorState error={error} onRetry={reload} />
             </div>
           </div>
@@ -623,16 +674,18 @@ export default function PracticePage() {
   if (!data || !current) {
     return (
       <div className="app-bg">
-        <div className="app-shell-raised min-h-dvh sm:min-h-[calc(100dvh-4rem)]">
-          <div className="mx-auto w-full max-w-content px-4 py-4 sm:px-6">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ChevronLeft className="size-4" /> 返回
-            </Link>
-            <h1 className="mt-2 text-title font-semibold text-foreground">练习</h1>
-            <div className="mt-4">
+        <div className="app-shell-raised min-h-dvh">
+          <div className="space-y-2.5 px-3 py-3">
+            <div className="app-card">
+              <Link
+                to="/"
+                className="inline-flex items-center gap-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronLeft className="size-4" /> 返回
+              </Link>
+              <h1 className="mt-1 text-title font-semibold text-foreground">练习</h1>
+            </div>
+            <div className="app-card">
               <ErrorState error={new Error('练习内容为空')} onRetry={reload} />
             </div>
           </div>
@@ -646,7 +699,6 @@ export default function PracticePage() {
   const locked = current.submitted || data.session.status !== 'in_progress';
   const selfAllowed = reveal && (data.session.status === 'completed' || data.session.feedback === 'per_question');
   const conflict = conflicts[current.id];
-  const status = statuses[current.id];
   const session = data.session;
 
   const labelsFor = (ids: number[] | undefined) => {
@@ -654,61 +706,18 @@ export default function PracticePage() {
     return list.length ? list.sort().join('、') : '未选择';
   };
 
-  const timerText = (() => {
-    if (limit === null) return `已用 ${fmtDuration(elapsed)}`;
-    if (overtime) return `超时 ${fmtDuration(elapsed - limit)}`;
-    return `剩余 ${fmtDuration(remaining ?? 0)}`;
-  })();
-  const timerDisplay = fmtDuration(limit !== null ? (overtime ? elapsed - limit : remaining ?? 0) : elapsed);
-  const lastQuestion = current.position >= data.questions.length;
+  const timerDisplay = fmtDuration(elapsed);
   const firstQuestion = current.position <= 1;
   const total = data.questions.length;
-  const answeredCount = data.questions.filter(
-    (question) => question.submitted || (answers[question.id] ?? []).length > 0,
-  ).length;
-  const progress = total > 0 ? (answeredCount / total) * 100 : 0;
-  const showPaperSubmit = session.feedback === 'whole_paper';
-  const showQuestionSubmit = session.feedback === 'per_question' && !current.submitted && answer.length > 0;
-  const showComplete = session.feedback === 'per_question' && current.submitted;
-
-  const barAction = showPaperSubmit ? (
-    <Button
-      className="h-10 w-full text-body font-semibold"
-      loading={busy === 'paper'}
-      disabled={paused || busy !== null}
-      onClick={() => {
-        if (unansweredCount > 0) setConfirm({ kind: 'submit_paper', unanswered: unansweredCount });
-        else void doSubmitPaper(false);
-      }}
-    >
-      提交试卷
-    </Button>
-  ) : showQuestionSubmit ? (
-    <Button
-      className="h-10 w-full text-body font-semibold"
-      loading={busy === 'question'}
-      disabled={paused || busy !== null}
-      onClick={() => void submitCurrentQuestion()}
-    >
-      提交本题
-    </Button>
-  ) : showComplete ? (
-    <Button
-      className="h-10 w-full text-body font-semibold"
-      onClick={() => setConfirm({ kind: 'complete', unanswered: unansweredCount })}
-    >
-      完成练习
-    </Button>
-  ) : null;
 
   return (
     <div className="app-bg">
-      <div className="app-shell-raised min-h-dvh sm:min-h-[calc(100dvh-4rem)]">
-        <div className="mx-auto flex min-h-dvh w-full max-w-content flex-col sm:min-h-[calc(100dvh-4rem)]">
-          <header className="sticky top-0 z-20 border-b border-border bg-card/95 backdrop-blur-xl">
-            <div className="flex h-14 items-center gap-1 px-4 sm:px-6">
+      <div className="app-shell-raised min-h-0">
+        <div className="mx-auto flex h-dvh w-full flex-col overflow-hidden sm:h-[calc(100dvh-80px)]">
+          <div className="shrink-0 px-3.5 pb-3 pt-3.5">
+            <header className="app-card flex items-center gap-1 px-2 py-2">
               <Link
-                to={session.paperId ? `/papers/${session.paperId}` : '/records'}
+                to="/records"
                 aria-label="返回"
                 className="-ml-1.5 inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md pr-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
               >
@@ -719,15 +728,7 @@ export default function PracticePage() {
                 {session.title}
               </h1>
               <div className="flex shrink-0 items-center gap-1">
-                <span
-                  role="timer"
-                  aria-live="off"
-                  title={timerText}
-                  className={cn(
-                    'text-body font-medium tabular-nums tracking-tight',
-                    overtime ? 'text-destructive' : 'text-foreground',
-                  )}
-                >
+                <span role="timer" aria-live="off" title="已用时间" className="text-body font-medium tabular-nums tracking-tight text-foreground">
                   {timerDisplay}
                 </span>
                 {session.status === 'in_progress' ? (
@@ -743,43 +744,95 @@ export default function PracticePage() {
                     <Pause className="size-4" />
                   </Button>
                 ) : null}
-                <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
-                <button
-                  type="button"
-                  aria-label="字体大小"
-                  onClick={() => setMenuOpen(true)}
-                  className="inline-flex h-8 items-center gap-0.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <span className="text-body font-semibold">A</span>
-                  <ChevronUp className="size-3" strokeWidth={2.2} />
-                </button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon-sm" aria-label="更多操作" className="shrink-0">
                       <MoreVertical className="size-4" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-44">
-                    <DropdownMenuItem onSelect={() => setMenuOpen(true)}>
-                      <Settings2 /> 字体大小
+                  <DropdownMenuContent align="end" className="w-52">
+                    <DropdownMenuItem
+                      onSelect={(event) => event.preventDefault()}
+                      className="flex items-center justify-between gap-3 focus:bg-muted"
+                    >
+                      <span className="text-muted-foreground">字号</span>
+                      <FontSizeControl compact />
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      onSelect={() => {
-                        flushScheduledSave();
-                        void reload().then(() => show('已同步', 'success'));
-                      }}
+                      onSelect={(event) => event.preventDefault()}
+                      className="flex items-center justify-between gap-3 focus:bg-muted"
                     >
-                      <RotateCw /> 同步
+                      <span className="text-muted-foreground">字体</span>
+                      <span className="flex gap-1">
+                        {(['sans', 'song', 'kai'] as ReadingFont[]).map((font) => {
+                          const active = readingFont === font;
+                          return (
+                            <button
+                              key={font}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setReadingFont(font);
+                              }}
+                              className={cn(
+                                'h-7 rounded-md border px-2 text-meta transition-colors',
+                                active
+                                  ? 'border-foreground font-medium text-foreground'
+                                  : 'border-border text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              {READING_FONT_LABELS[font]}
+                            </button>
+                          );
+                        })}
+                      </span>
                     </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={(event) => event.preventDefault()}
+                      className="flex items-center justify-between gap-3 focus:bg-muted"
+                    >
+                      <span className="text-muted-foreground">字重</span>
+                      <span className="flex gap-1">
+                        {[
+                          { label: '常规', value: false },
+                          { label: '加粗', value: true },
+                        ].map((item) => {
+                          const active = readingBold === item.value;
+                          return (
+                            <button
+                              key={item.label}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setReadingBold(item.value);
+                              }}
+                              className={cn(
+                                'h-7 rounded-md border px-2 text-meta transition-colors',
+                                active
+                                  ? 'border-foreground font-medium text-foreground'
+                                  : 'border-border text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
                     {session.feedback === 'per_question' ? (
                       <DropdownMenuItem onSelect={() => setConfirm({ kind: 'complete', unanswered: unansweredCount })}>
                         <Flag /> 完成练习
                       </DropdownMenuItem>
                     ) : null}
                     <DropdownMenuItem
-                      onSelect={() => navigate(session.paperId ? `/papers/${session.paperId}` : '/records')}
+                      onSelect={() => navigate('/records')}
                     >
-                      <LogOut /> 返回试卷
+                      <LogOut /> 返回记录
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
@@ -791,58 +844,92 @@ export default function PracticePage() {
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-            </div>
-          </header>
+            </header>
+          </div>
 
-          <main className="flex-1 px-4 pb-32 pt-3 sm:px-6 sm:pb-36">
-            <div className="flex items-center gap-3">
-              <Progress
-                value={progress}
-                className="h-1 flex-1 bg-border"
-                aria-label="答题进度"
-              />
-              <span className="shrink-0 text-meta tabular-nums text-muted-foreground">
-                {answeredCount} / {total}
-              </span>
-            </div>
-
-            <div className="mt-5 flex items-center justify-between gap-3 text-meta text-muted-foreground">
+          <div className="app-card mx-3.5 flex min-h-[170px] flex-1 flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between gap-3 text-meta text-muted-foreground">
               <span>
                 {current.type === 'single' ? '单选题' : '多选题'} · {current.score} 分
               </span>
               <span
                 className="shrink-0 tabular-nums"
-                title={
-                  current.originalNumber !== current.position ? `原卷第 ${current.originalNumber} 题` : undefined
-                }
+                title={current.originalNumber !== current.position ? `原卷第 ${current.originalNumber} 题` : undefined}
               >
                 {current.position} / {total}
               </span>
             </div>
 
-            {overtime ? (
-              <div className="mt-3 flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-meta text-muted-foreground">
-                <Clock3 className="size-4 shrink-0" />
-                已超时 {fmtDuration(elapsed - (limit ?? 0))}，不会自动交卷
+            <OverlayScroll scrollRef={stemScrollRef} className="mt-2 min-h-0 flex-1" innerClassName="pr-0.5">
+              <div className="reading-question text-foreground" data-stem>
+                {current.stem}
               </div>
-            ) : null}
 
-            <div
-              className="mt-4 text-[17px] font-semibold leading-7 text-foreground sm:text-[18px] sm:leading-8"
-              data-stem
-            >
-              {current.stem}
-            </div>
+              {current.imageUrl ? (
+                <img
+                  src={current.imageUrl}
+                  alt="题目配图"
+                  className="mt-3 max-h-60 w-full rounded-lg border border-border bg-background object-contain"
+                />
+              ) : null}
 
-            {current.imageUrl ? (
-              <img
-                src={current.imageUrl}
-                alt="题目配图"
-                className="mt-3 max-h-72 w-full rounded-lg border border-border bg-background object-contain"
-              />
-            ) : null}
+            {reveal ? (
+                <div ref={analysisRef} className="mt-4 border-t border-border pt-3">
+                  <div className="grid grid-cols-4 divide-x divide-border rounded-lg border border-border bg-muted/40 py-2 text-center">
+                    <RevealStat label="正确答案" value={labelsFor(current.correctOptionIds)} tone="correct" />
+                    <RevealStat label="我的答案" value={labelsFor(current.answer)} />
+                    <RevealStat
+                      label="我的自评"
+                      value={current.selfLevel ? SELF_LEVEL_LABELS[current.selfLevel] : '—'}
+                    />
+                    <RevealStat label="其他" value="—" />
+                  </div>
 
-            <div className="mt-5 space-y-2.5">
+                  <QuestionAnalysis question={current} />
+
+                  {relatedCards.length > 0 ? (
+                    <div className="mt-4">
+                      <div className="text-label font-medium text-foreground">我的知识点</div>
+                      <div className="mt-2 space-y-2">
+                        {relatedCards.map((card) => (
+                          <div key={card.id} className="rounded-lg border border-border bg-muted/30 px-3 py-2">
+                            <div className="text-label font-medium text-foreground">{card.title || card.front}</div>
+                            <p className="reading-sm mt-1 whitespace-pre-wrap text-muted-foreground">
+                              {card.type === 'cloze'
+                                ? card.clozeText.replace(/\{\{([^}]+)\}\}/g, '$1')
+                                : card.back}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {selfAllowed ? (
+                    <div className="mt-4">
+                      <SelfAssessment
+                        allowed
+                        current={current.selfLevel}
+                        busy={selfBusy}
+                        onChange={(level) => updateSelf(current, level)}
+                      />
+                    </div>
+                  ) : null}
+
+                  {current.mistakeNote?.trim() ? (
+                    <div className="mt-4 border-t border-border pt-3">
+                      <span className="text-label font-medium text-foreground">我的补充</span>
+                      <p className="reading-sm mt-1.5 whitespace-pre-wrap text-foreground/90">{current.mistakeNote}</p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </OverlayScroll>
+          </div>
+
+          <div className="mt-auto shrink-0 px-3.5 pt-3">
+            <div className="app-card">
+            <div className="space-y-2">
               {current.options.map((option) => {
                 const selected = answer.includes(option.id);
                 const isCorrect = reveal && (current.correctOptionIds ?? []).includes(option.id);
@@ -857,82 +944,41 @@ export default function PracticePage() {
                     data-option-id={option.id}
                     onClick={() => selectOption(option.id)}
                     className={cn(
-                      'flex w-full items-start gap-2.5 rounded-lg border px-4 py-3.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:ring-offset-2',
+                      'flex w-full items-center gap-3 rounded-lg border px-3.5 py-3 text-left transition-[transform,background-color,border-color] duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 focus-visible:ring-offset-2',
                       reveal
                         ? isCorrect
-                          ? 'border-success/40 bg-success-soft'
-                          : isWrongSelected
-                            ? 'border-destructive/40 bg-destructive-soft'
-                            : 'border-border bg-card'
+                          ? 'border-success/50 bg-success-soft'
+                          : 'border-border bg-card'
                         : selected
-                          ? 'border-border bg-muted'
+                          ? 'border-foreground/50 bg-muted/70'
                           : 'border-border bg-card',
-                      !locked && !reveal && !selected && 'hover:bg-muted/60',
+                      !locked && !reveal && 'hover:bg-muted/60',
                       locked && 'cursor-default',
                     )}
                   >
-                    {reveal && isCorrect ? (
-                      <span
-                        className="mt-0.5 inline-flex size-[18px] shrink-0 items-center justify-center text-success"
-                        aria-label="正确答案"
-                      >
-                        <Check className="size-4" strokeWidth={2.4} />
-                      </span>
-                    ) : reveal && isWrongSelected ? (
-                      <span
-                        className="mt-0.5 inline-flex size-[18px] shrink-0 items-center justify-center text-destructive"
-                        aria-label="错误选项"
-                      >
-                        <X className="size-4" strokeWidth={2.4} />
-                      </span>
-                    ) : reveal ? (
-                      <span className="mt-0.5 size-[18px] shrink-0" aria-hidden />
-                    ) : current.type === 'single' ? (
-                      <span
-                        aria-hidden
-                        className={cn(
-                          'mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors',
-                          selected ? 'border-primary' : 'border-input',
-                        )}
-                      >
-                        {selected ? <span className="size-2 rounded-full bg-primary" /> : null}
-                      </span>
-                    ) : (
-                      <span
-                        aria-hidden
-                        className={cn(
-                          'mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors',
-                          selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input',
-                        )}
-                      >
-                        {selected ? <Check className="size-3" strokeWidth={3} /> : null}
-                      </span>
-                    )}
-                    <span className="w-4 shrink-0 text-[15px] font-semibold leading-6 text-muted-foreground">
-                      {option.label}.
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'flex size-9 shrink-0 items-center justify-center rounded-full border text-body font-semibold transition-colors',
+                        reveal && isCorrect
+                          ? 'border-success bg-success text-success-foreground'
+                          : reveal
+                            ? 'border-border text-muted-foreground'
+                            : selected
+                              ? 'border-foreground bg-foreground text-background'
+                              : 'border-border text-muted-foreground',
+                      )}
+                    >
+                      {option.label}
                     </span>
-                    <span className="min-w-0 flex-1 text-[15px] leading-6 text-foreground">{option.content}</span>
+                    <span className="reading-option min-w-0 flex-1 text-foreground">{option.content}</span>
+                    {reveal && isWrongSelected ? (
+                      <span className="shrink-0 text-meta text-muted-foreground">已选</span>
+                    ) : null}
                   </button>
                 );
               })}
             </div>
-
-            {!reveal ? (
-              <div className="mt-2 flex min-h-5 items-center justify-end text-meta text-muted-foreground">
-                <span
-                  className={cn(
-                    status === 'queued' && 'text-destructive',
-                    status === 'conflict' && 'text-destructive',
-                  )}
-                >
-                  {status === 'editing' && '保存中…'}
-                  {status === 'saving' && '保存中…'}
-                  {status === 'saved' && '已保存'}
-                  {status === 'queued' && '保存失败，已暂存本机'}
-                  {status === 'conflict' && '草稿冲突'}
-                </span>
-              </div>
-            ) : null}
 
             {conflict ? (
               <div className="mt-4 rounded-lg border border-border bg-muted/40 px-3.5 py-3 text-meta leading-5">
@@ -980,79 +1026,43 @@ export default function PracticePage() {
                 </div>
               </div>
             ) : null}
-
-            {reveal ? (
-              <div className="mt-5 border-t border-border pt-4">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="text-meta tabular-nums text-muted-foreground">
-                    用时 {fmtDuration(current.answerMs)} · 阅读 {fmtDuration(current.analysisMs)}
-                  </span>
-                </div>
-                {current.result === 'wrong' && (current.missed?.length || current.extra?.length) ? (
-                  <p className="mt-1 text-meta text-muted-foreground">
-                    {current.missed?.length ? `漏选 ${labelsFor(current.missed)}` : ''}
-                    {current.missed?.length && current.extra?.length ? ' · ' : ''}
-                    {current.extra?.length ? `误选 ${labelsFor(current.extra)}` : ''}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-
-            {reveal ? <QuestionAnalysis question={current} /> : null}
-
-            {selfAllowed ? (
-              <div className="mt-5">
-                <SelfAssessment
-                  allowed
-                  current={current.selfLevel}
-                  history={current.selfHistory}
-                  busy={selfBusy}
-                  onChange={(level) => updateSelf(current, level)}
-                />
-              </div>
-            ) : null}
-
-            <div className="mt-6 flex items-center justify-between border-t border-border pt-3 text-meta text-muted-foreground">
-              <span>
-                {session.durationMinutes ? `${session.durationMinutes} 分钟` : '不计时'}
-                {session.questionOrder === 'random' ? ' · 题目随机' : ''}
-                {session.optionOrder === 'random' ? ' · 选项随机' : ''}
-              </span>
-              {current.reveal ? <span>已判分</span> : null}
             </div>
-          </main>
+          </div>
 
           {session.status === 'in_progress' ? (
-            <div className="bottom-bar">
-              <div className="bottom-bar-inner flex-col items-stretch gap-3 px-4 py-2.5 sm:px-6 sm:py-3">
-                {barAction}
-                <div className="flex items-center">
-                  <button
-                    type="button"
-                    disabled={firstQuestion}
-                    onClick={() => goTo(current.position - 1)}
-                    className="flex h-9 flex-1 items-center justify-center text-body font-medium text-foreground transition-colors hover:text-primary disabled:cursor-default disabled:text-muted-foreground/50"
-                  >
-                    上一题
-                  </button>
-                  <span className="h-4 w-px bg-border" aria-hidden />
-                  <button
-                    type="button"
-                    onClick={() => setCardOpen(true)}
-                    className="flex h-9 flex-1 items-center justify-center text-body font-medium text-foreground transition-colors hover:text-primary"
-                  >
-                    答题卡
-                  </button>
-                  <span className="h-4 w-px bg-border" aria-hidden />
-                  <button
-                    type="button"
-                    disabled={lastQuestion}
-                    onClick={() => goTo(current.position + 1)}
-                    className="flex h-9 flex-1 items-center justify-center text-body font-medium text-foreground transition-colors hover:text-primary disabled:cursor-default disabled:text-muted-foreground/50"
-                  >
-                    下一题
-                  </button>
-                </div>
+            <div className="shrink-0 px-3.5 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">
+              <div className="app-card flex items-stretch gap-2 p-2">
+                <button
+                  type="button"
+                  disabled={firstQuestion}
+                  onClick={() => goTo(current.position - 1)}
+                  className="flex h-12 flex-1 items-center justify-center rounded-lg border border-border text-label font-medium text-foreground transition-colors hover:text-foreground disabled:cursor-default disabled:text-muted-foreground/40"
+                >
+                  上一题
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCardOpen(true)}
+                  className="flex h-12 flex-1 items-center justify-center rounded-lg border border-border text-label font-medium text-foreground transition-colors hover:text-foreground"
+                >
+                  答题卡
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null || paused}
+                  onClick={() => void handleNext()}
+                  className="btn-ink flex h-12 flex-[1.8] items-center justify-center rounded-lg text-body font-semibold transition-opacity disabled:opacity-40"
+                >
+                  {busy === 'question'
+                    ? '提交中…'
+                    : session.feedback === 'per_question'
+                      ? !current.submitted && answer.length > 0
+                        ? '提交解析'
+                        : current.submitted && current.position >= total
+                          ? '完成练习'
+                          : '下一题'
+                      : '下一题并保存'}
+                </button>
               </div>
             </div>
           ) : null}
@@ -1066,10 +1076,6 @@ export default function PracticePage() {
             currentId={current.id}
             reveal={session.feedback === 'per_question' || session.status === 'completed'}
             onJump={(position) => goTo(position)}
-            onSelf={session.status === 'completed' || session.feedback === 'per_question' ? updateSelf : undefined}
-            selfBusy={selfBusy}
-            selfAllAllowed={session.status === 'completed'}
-            unanswered={unansweredCount}
             feedback={session.feedback}
             onRequestSubmitPaper={() => {
               setCardOpen(false);
@@ -1082,22 +1088,6 @@ export default function PracticePage() {
             }}
             busy={busy === 'paper' || busy === 'complete'}
           />
-
-          <Modal
-            open={menuOpen}
-            onClose={() => setMenuOpen(false)}
-            title="字体大小"
-            footer={
-              <Button variant="secondary" onClick={() => setMenuOpen(false)}>
-                关闭
-              </Button>
-            }
-          >
-            <div className="flex items-center justify-between py-1">
-              <span className="text-label text-muted-foreground">正文</span>
-              <FontSizeControl />
-            </div>
-          </Modal>
 
           <ConfirmDialog
             open={confirm?.kind === 'submit_paper'}
@@ -1147,12 +1137,11 @@ export default function PracticePage() {
                 <LockKeyhole className="size-6" />
               </div>
               <h2 className="text-heading font-semibold tracking-tight">练习已暂停</h2>
-              <p className="mt-1 text-label text-muted-foreground">题目已隐藏 · {fmtDuration(elapsed)}</p>
               <Button className="mt-6 w-44" onClick={resume} loading={resuming}>
                 <Play /> 继续练习
               </Button>
               <Link
-                to={session.paperId ? `/papers/${session.paperId}` : '/records'}
+                to="/records"
                 className="mt-4 text-meta text-muted-foreground underline-offset-4 hover:underline"
               >
                 返回
@@ -1160,6 +1149,22 @@ export default function PracticePage() {
             </div>
           ) : null}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function RevealStat({ label, value, tone }: { label: string; value: string; tone?: 'correct' }) {
+  return (
+    <div className="px-1">
+      <div className="text-meta text-muted-foreground">{label}</div>
+      <div
+        className={cn(
+          'mt-0.5 truncate text-label font-semibold tabular-nums',
+          tone === 'correct' ? 'text-success' : 'text-foreground',
+        )}
+      >
+        {value}
       </div>
     </div>
   );
