@@ -21,7 +21,8 @@
     "import:xiao4": "npm -w server run import:xiao4",
     "screenshots": "node tools/screenshots.mjs",
     "e2e:xiao4": "node e2e/xiao4.js",
-    "deploy": "bash tools/deploy.sh"
+    "deploy": "bash tools/deploy.sh",
+    "icons": "node tools/gen-icons.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

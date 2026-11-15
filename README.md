@@ -146,6 +146,20 @@ npm run deploy -- --db-only     # 只换数据库，不动代码
 
   续期由 acme.sh 自己的 crontab 完成（每 6 小时检查，到期前 30 天自动换，换完自动 reload nginx）。`/www/server/panel/vhost/cert/shuati.wczzs.cn/` 只是存放位置，宝塔面板的 SSL 页面不会接管这张证书。
 
+### 添加到 iOS 主屏（PWA）
+
+站点已按 iOS 要求配好：`manifest.webmanifest`（`display: standalone`、`theme_color`）+ `apple-touch-icon`（180×180 PNG）+ `apple-mobile-web-app-capable` / `status-bar-style` / `apple-mobile-web-app-title=刷题`。
+
+iPhone 上用 Safari 打开 <https://shuati.wczzs.cn> → 「分享」→「添加到主屏幕」，之后从桌面图标进入就是全屏独立窗口（没有地址栏、没有底部件具栏，状态栏颜色跟页面背景一致）。
+
+图标由 `logo.svg` 生成，改了 logo 重跑一下即可（输出在 `client/public/icons/`）：
+
+```bash
+npm run icons
+```
+
+未做 Service Worker，所以不提供离线缓存；断网时页面会报错，联网后正常。
+
 ## 手机通过局域网访问
 
 1. 电脑和手机连接同一个 Wi-Fi。
