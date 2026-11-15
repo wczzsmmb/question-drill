@@ -102,6 +102,7 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
       search: q.search,
       page: num(q.page),
       pageSize: num(q.pageSize),
+      order: q.order === 'progress' ? 'progress' : 'recent',
     });
   });
 

@@ -45,11 +45,6 @@
     --shadow-pop: 0 8px 28px -10px rgb(20 20 25 / 0.18), 0 2px 6px rgb(20 20 25 / 0.05);
   }
 
-  html {
-    /* 预留滚动条槽位：弹窗锁滚动时页面宽度不变，固定底栏和内容不会横向跳 */
-    scrollbar-gutter: stable both-edges;
-  }
-
   * {
     @apply border-border;
   }
@@ -149,6 +144,17 @@
   /* 卡片里的强调句：跟着字重设置一起加粗 */
   .reading-strong {
     font-weight: var(--reading-strong);
+  }
+
+  /* 卡片里的 **加粗** 渲染成高亮块 */
+  .hl {
+    background-color: hsl(45 96% 80%);
+    color: hsl(var(--foreground));
+    border-radius: 3px;
+    padding: 0 0.18em;
+    font-weight: 600;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
   }
 
   /* 题干：跟随字号、字体、字重设置 */

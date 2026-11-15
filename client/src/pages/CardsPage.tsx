@@ -10,8 +10,9 @@ import { Pagination } from '../components/ui/pagination';
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/states';
 import { Modal } from '../components/ui/responsive-dialog';
 import { Switch } from '../components/ui/switch';
+import { cardPreview } from '../lib/cards';
+import { plainText } from '../components/RichText';
 import { cn } from '../lib/cn';
-import { fmtDue } from '../lib/format';
 import {
   type Card,
   type CollectionSummary,
@@ -48,9 +49,14 @@ function readStudyConfig(): { groupSize: number; shuffle: boolean; autoReveal: b
   }
 }
 
-function cardKpLine(card: Card): string {
-  const kp = card.knowledgePoints[0];
-  return kp ? [kp.category, kp.name].filter(Boolean).join(' · ') : '';
+/** 列表用的一句话摘要：挖空卡显示完整句子（去标记），其它用卡片预览 */
+function cardHeadline(card: Card): string {
+  const raw = card.type === 'cloze' ? card.clozeText : cardPreview(card);
+  const text = plainText(raw || card.title || '')
+    .replace(/\{\{([^}]+)\}\}/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text || '未命名卡片';
 }
 
 export default function CardsPage() {
@@ -199,6 +205,8 @@ export default function CardsPage() {
           </Select>
           <Select value={source} onChange={(event) => setSource(event.target.value)} className="h-9 w-full rounded-lg border-border">
             <option value="all">全部状态</option>
+            <option value="unseen">未复习</option>
+            <option value="reviewed">已复习</option>
             <option value="wrong">错题</option>
             <option value="lucky">模糊</option>
             <option value="dontknow">不会</option>
@@ -232,25 +240,12 @@ export default function CardsPage() {
         {items.map((card) => (
           <div key={card.id} className="group relative flex items-center gap-3 border-t border-border py-3.5 first:border-t-0">
             <Link to={`/study/${card.id}`} className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 truncate text-title font-semibold text-foreground">
-                  {card.title || '未命名卡片'}
-                </span>
-                {card.needsUpdate ? (
-                  <span className="shrink-0 text-meta text-muted-foreground">解析已更新</span>
-                ) : null}
+              <div className="line-clamp-2 text-title font-semibold leading-6 text-foreground">
+                {cardHeadline(card)}
               </div>
-              <p className="mt-0.5 truncate text-meta text-muted-foreground">
-                {cardKpLine(card) ? (
-                  <>
-                    {cardKpLine(card)}
-                    <span className="mx-1.5">·</span>
-                  </>
-                ) : null}
-                <span className={card.review.due ? 'font-medium text-foreground' : undefined}>
-                  {card.review.due ? '待复习' : fmtDue(card.review.nextDueAt)}
-                </span>
-              </p>
+              {card.needsUpdate ? (
+                <div className="mt-0.5 text-meta text-muted-foreground">解析已更新</div>
+              ) : null}
             </Link>
             <Link
               to={`/study/${card.id}`}
@@ -267,7 +262,7 @@ export default function CardsPage() {
 
       <div className="h-24 sm:h-28" aria-hidden />
 
-      <div className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-phone bg-background px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-0 sm:pb-3">
+      <div className="fixed bottom-0 left-0 right-[var(--removed-body-scroll-bar-size,0px)] z-30 mx-auto w-full max-w-phone bg-background px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-0 sm:pb-3">
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent"

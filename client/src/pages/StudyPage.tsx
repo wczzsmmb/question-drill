@@ -10,6 +10,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/ui/states';
 import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
 import { cn } from '../lib/cn';
 import { clozeSegments } from '../lib/cards';
+import { richText } from '../components/RichText';
 import { CARD_TYPE_LABELS, type Card, type CardRating } from '../types';
 
 const RATINGS: { value: CardRating; label: string }[] = [
@@ -18,11 +19,12 @@ const RATINGS: { value: CardRating; label: string }[] = [
   { value: 'good', label: '掌握' },
 ];
 
-/** 出处：「肖四 · 第四套 · 第 31 题」 */
+/** 出处：「肖八 · 第八套 · 第 32 题」；卷名里「八套卷 / 8套卷」都认，避免误判成肖四 */
 function sourceLabel(question: { paperName: string; number: number }): string {
-  const set = /八套卷/.test(question.paperName) ? '肖八' : '肖四';
-  const part = question.paperName.replace(/^.*?(?:四|八)套卷/, '');
-  return `${set} · ${part || '套卷'} · 第 ${question.number} 题`;
+  const name = question.paperName ?? '';
+  const set = /(?:八|8)\s*套卷/.test(name) ? '肖八' : /(?:四|4)\s*套卷/.test(name) ? '肖四' : '';
+  const part = name.replace(/^.*?(?:八|8|四|4)\s*套卷\s*[·・]?\s*/, '');
+  return [set, part || '套卷', `第 ${question.number} 题`].filter(Boolean).join(' · ');
 }
 
 /** 答案首句作高亮句，其余为正文 */
@@ -71,8 +73,22 @@ export default function StudyPage() {
       const card = await api.get<Card>(`/cards/${id}`);
       return { cards: [card] };
     }
-    const list = await api.get<{ items: Card[] }>(`/cards${qs({ ...filters, pageSize: 100, page: 1 })}`);
-    return { cards: list.items };
+    const base = { ...filters, order: 'progress' as const };
+    // 只刷一组时问服务端要刚好这么多：服务端按“最久没刷”排序，每刷一批这批就沉底
+    if (!shuffle && groupSize > 0) {
+      const list = await api.get<{ items: Card[] }>(`/cards${qs({ ...base, pageSize: groupSize, page: 1 })}`);
+      return { cards: list.items };
+    }
+    // “全部”或随机顺序：分页拉全，不能只拉前 100 张
+    const pageSize = 500;
+    const first = await api.get<{ items: Card[]; total: number }>(`/cards${qs({ ...base, pageSize, page: 1 })}`);
+    const items = [...first.items];
+    for (let page = 2; items.length < first.total && first.items.length > 0; page += 1) {
+      const next = await api.get<{ items: Card[]; total: number }>(`/cards${qs({ ...base, pageSize, page })}`);
+      if (next.items.length === 0) break;
+      items.push(...next.items);
+    }
+    return { cards: items };
   }, [depsKey]);
 
   useEffect(() => {
@@ -298,6 +314,9 @@ export default function StudyPage() {
           不会 {tally.again} · 模糊 {tally.hard} · 掌握 {tally.good}
         </p>
         <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">本组 {reviewed} / {cards.length}</p>
+        {reviewed < cards.length ? (
+          <p className="mt-1 text-meta text-muted-foreground">没点评级的卡片会留在下一组</p>
+        ) : null}
         <div className="mt-5 flex gap-2">
           <Button asChild variant="secondary">
             <Link to="/cards">返回知识点</Link>
@@ -319,42 +338,44 @@ export default function StudyPage() {
   const frontFace = (
     <div className="flex w-full flex-col items-center gap-3 text-center">
       <h2 className="reading reading-strong whitespace-pre-wrap text-center text-foreground">
-        {question}
-        {card.type === 'trap' && card.trap ? <span>“{card.trap.statement}”</span> : null}
+        {richText(question)}
+        {card.type === 'trap' && card.trap ? <span>“{richText(card.trap.statement)}”</span> : null}
       </h2>
       {card.type === 'qa' && card.title ? (
-        <p className="text-meta text-muted-foreground">{card.title}</p>
+        <p className="text-meta text-muted-foreground">{richText(card.title)}</p>
       ) : null}
     </div>
   );
 
   const backFace = (
-    <div className="flex w-full flex-col items-center gap-3 text-center">
+    <div className="flex w-full flex-col items-center gap-3">
       {card.type === 'qa' && answerRest ? (
         <>
-          <p className="reading reading-strong text-[calc(var(--reading-size)+1px)] text-foreground">{answerLead}</p>
-          <p className="reading whitespace-pre-wrap text-foreground">{answerRest}</p>
+          <p className="reading reading-strong w-full whitespace-pre-wrap text-center text-[calc(var(--reading-size)+1px)] text-foreground">
+            {richText(answerLead)}
+          </p>
+          <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerRest)}</p>
         </>
       ) : null}
       {card.type === 'qa' && !answerRest ? (
-        <p className="reading whitespace-pre-wrap text-foreground">{answerLead}</p>
+        <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerLead)}</p>
       ) : null}
       {card.type === 'compare' ? (
-        <div className="w-full divide-y divide-border text-left">
+        <div className="w-full divide-y divide-border">
           {card.compare.map((item, i) => (
             <div key={i} className="py-3 first:pt-0 last:pb-0">
-              <div className="reading reading-strong text-foreground">{item.label}</div>
-              <p className="reading-sm mt-1 whitespace-pre-wrap text-foreground">{item.content}</p>
+              <div className="reading reading-strong text-center text-foreground">{richText(item.label)}</div>
+              <p className="reading-sm mt-1 whitespace-pre-wrap text-left text-foreground">{richText(item.content)}</p>
             </div>
           ))}
         </div>
       ) : null}
       {card.type === 'trap' && card.trap ? (
-        <div className="flex w-full flex-col gap-2 text-left">
-          <p className="reading reading-strong text-foreground">{card.trap.verdict}</p>
-          <p className="reading-sm whitespace-pre-wrap text-foreground">{card.trap.explanation}</p>
+        <div className="flex w-full flex-col gap-2">
+          <p className="reading reading-strong text-center text-foreground">{richText(card.trap.verdict)}</p>
+          <p className="reading-sm whitespace-pre-wrap text-left text-foreground">{richText(card.trap.explanation)}</p>
           {card.trap.correction ? (
-            <p className="text-label leading-6 text-muted-foreground">{card.trap.correction}</p>
+            <p className="text-left text-label leading-6 text-muted-foreground">{richText(card.trap.correction)}</p>
           ) : null}
         </div>
       ) : null}

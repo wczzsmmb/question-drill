@@ -41,10 +41,12 @@ export interface CardFilter {
   knowledgePointId?: number;
   paperId?: number;
   collectionId?: number;
-  source?: 'wrong' | 'repeated' | 'lucky' | 'dontknow' | 'due';
+  source?: 'wrong' | 'repeated' | 'lucky' | 'dontknow' | 'due' | 'unseen' | 'reviewed';
   search?: string;
   page?: number;
   pageSize?: number;
+  /** recent：最近改动优先（列表页）；progress：最久没刷 / 没刷过的优先（背诵页轮转） */
+  order?: 'recent' | 'progress';
 }
 
 const DEFAULT_INTERVALS = { again: 1, hard: 3, good: [1, 3, 7, 15, 30, 60, 90] };
@@ -187,6 +189,12 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
       );
     }
   }
+  if (filter.source === 'unseen') {
+    cond.push('NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.card_id=c.id)');
+  }
+  if (filter.source === 'reviewed') {
+    cond.push('EXISTS (SELECT 1 FROM card_reviews r WHERE r.card_id=c.id)');
+  }
   if (filter.source === 'due') {
     cond.push(
       `COALESCE((SELECT r.next_due_at FROM card_reviews r WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1), '1970-01-01') <= ?`,
@@ -204,12 +212,17 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
 export function listCards(db: DB, filter: CardFilter) {
   const { sql, params } = cardWhere(filter);
   const page = Math.max(filter.page ?? 1, 1);
-  const pageSize = Math.min(Math.max(filter.pageSize ?? 30, 1), 100);
+  const pageSize = Math.min(Math.max(filter.pageSize ?? 30, 1), 500);
   const total = (
     db.prepare(`SELECT COUNT(*) AS n FROM cards c ${sql}`).get(...params) as { n: number }
   ).n;
+  // progress：没复习过的排最前，其余按上次复习时间从早到晚 —— 每刷一批，这批就沉到队尾，不会总卡在前面
+  const orderBy =
+    filter.order === 'progress'
+      ? `ORDER BY COALESCE((SELECT MAX(r.reviewed_at) FROM card_reviews r WHERE r.card_id=c.id), '') ASC, c.id ASC`
+      : 'ORDER BY c.updated_at DESC, c.id DESC';
   const rows = db
-    .prepare(`SELECT c.* FROM cards c ${sql} ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT c.* FROM cards c ${sql} ${orderBy} LIMIT ? OFFSET ?`)
     .all(...params, pageSize, (page - 1) * pageSize) as Record<string, unknown>[];
   return {
     items: rows.map((r) => cardBase(db, r)),
