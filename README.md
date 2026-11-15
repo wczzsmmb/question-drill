@@ -204,6 +204,13 @@ npm run icons
 
 ## 界面与交互
 
+### 滚动与手势
+
+- `html, body` 都设 `overscroll-behavior-y: none`，整页不会像橡皮筋一样回弹，也不会误触下拉刷新；页面级滚动只发生在列表类页面。
+- 背诵页固定一屏：外框 `h-dvh + overflow-hidden`，只留卡片内部一个滚动容器（`overscroll-behavior: contain`），滚到底不会把滚动传给页面。
+- 正反两面各自维护滚动位置，翻牌不会把内容拉回顶部；`OverlayScroll` 暴露的 `onScroll` 用来记录“刚滚过”，刚滚完 260ms 内的点击不会翻牌（iOS 点一下停住惯性滚动时也会派发 click）。
+- 底部固定操作栏统一带 `env(safe-area-inset-bottom)`，全面屏/主屏模式下不会被小竖条遮住。
+
 ### 视觉系统
 
 - 页面外围 `#F8FAFC`，内容区白色 `#FFFFFF`；正文 `#18181B`，次级文字 `#52525B`，边框 `#E4E4E7`。

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Check, ChevronLeft, MoreVertical } from 'lucide-react';
 import { api, qs } from '../api/client';
@@ -46,6 +46,11 @@ export default function StudyPage() {
   const [done, setDone] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [startedAt] = useState(() => Date.now());
+  // 记录卡内最后一次滚动时间：用来区分“用户在滚”和“用户想翻牌”
+  const lastScrollAt = useRef(0);
+  const noteScroll = useCallback(() => {
+    lastScrollAt.current = Date.now();
+  }, []);
 
   const scope = searchParams.get('scope') ?? 'all';
   const groupSize = Number(searchParams.get('group') ?? '10') || 0;
@@ -330,7 +335,11 @@ export default function StudyPage() {
   const question = card.type === 'qa' || card.type === 'compare' ? card.front || card.title : card.title;
   const source = card.questions[0] ? sourceLabel(card.questions[0]) : card.knowledgePoints[0]?.name ?? '';
   const currentRating = ratings[card.id] ?? null;
-  const toggle = () => setRevealed((value) => !value);
+  const toggle = () => {
+    // iOS 点一下只是“停住惯性滚动”也会补发 click，刚滚完的 260ms 内不翻转
+    if (Date.now() - lastScrollAt.current < 260) return;
+    setRevealed((value) => !value);
+  };
 
   const frontFace = (
     <div className="flex w-full flex-col items-center gap-3 text-center">
@@ -419,7 +428,7 @@ export default function StudyPage() {
                 isCloze && '[backface-visibility:visible]',
               )}
             >
-              <OverlayScroll className="max-h-full w-full" innerClassName="px-1">
+              <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                 {isCloze ? (
                   <p className="reading whitespace-pre-wrap text-left text-foreground">
                     {cloze.map((segment, i) =>
@@ -449,7 +458,7 @@ export default function StudyPage() {
             {/* 背面 */}
             {isCloze ? null : (
               <span className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
-                <OverlayScroll className="max-h-full w-full" innerClassName="px-1">
+                <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                   <div className="flex w-full items-center justify-center">{backFace}</div>
                 </OverlayScroll>
               </span>

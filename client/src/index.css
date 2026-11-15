@@ -50,14 +50,19 @@
   }
 
   html {
+    height: 100%;
     -webkit-text-size-adjust: 100%;
     touch-action: pan-y;
+    /* iOS 整页回弹 / 下拉刷新手感：把页面级滚动链断掉，只留容器内部滚动 */
+    overscroll-behavior-y: none;
   }
 
   body {
     @apply bg-background text-foreground antialiased;
     margin: 0;
     min-height: 100dvh;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
     font-size: 14px;
     line-height: 22px;
     font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
@@ -308,6 +313,7 @@
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
   }
 
   .no-scrollbar::-webkit-scrollbar {

@@ -11,12 +11,15 @@ export function OverlayScroll({
   children,
   fadeMs = 900,
   scrollRef,
+  onScroll,
 }: {
   className?: string;
   innerClassName?: string;
   children: ReactNode;
   fadeMs?: number;
   scrollRef?: RefObject<HTMLDivElement | null>;
+  /** 外部想知道“刚刚滚过”，用来避免把惯性滚动后的点击误判成点击本身 */
+  onScroll?: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const timer = useRef<number | null>(null);
@@ -73,6 +76,7 @@ export function OverlayScroll({
         onScroll={() => {
           measure();
           scheduleHide();
+          onScroll?.();
         }}
         onPointerDown={() => {
           measure();
