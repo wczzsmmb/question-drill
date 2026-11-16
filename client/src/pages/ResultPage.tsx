@@ -157,7 +157,7 @@ export default function ResultPage() {
             <span className="text-label font-semibold text-foreground">第 {current.position} 题</span>
             <span className="text-border">｜</span>
             <span>
-              {current.type === 'single' ? '单选' : '多选'} · {current.score} 分
+              {current.type === 'single' ? '单选题' : '多选题'} · {current.score} 分
             </span>
             <button
               type="button"

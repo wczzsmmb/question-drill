@@ -567,7 +567,7 @@ export default function StudyPage() {
                   'h-11 rounded-xl border text-body font-semibold transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] disabled:opacity-60',
                   active
                     ? 'border-foreground bg-foreground text-background'
-                    : 'border-border bg-card text-foreground hover:bg-muted/60',
+                    : 'border-border bg-card text-foreground [@media(hover:hover)]:hover:bg-muted/60',
                 )}
               >
                 {rating.label}

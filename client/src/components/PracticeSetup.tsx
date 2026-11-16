@@ -209,8 +209,8 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
               <div className="flex gap-1 rounded-md border border-border p-0.5">
                 {[
                   { value: 'all', label: '全部' },
-                  { value: 'single', label: '单选' },
-                  { value: 'multi', label: '多选' },
+                  { value: 'single', label: '单选题' },
+                  { value: 'multi', label: '多选题' },
                 ].map((item) => (
                   <button
                     key={item.value}

@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p .",
     "seed:prod": "node dist/seed.js",
-    "import:xiao4": "tsx src/db/import-xiao4.ts"
+    "import:xiao4": "tsx src/db/import-xiao4.ts",
+    "import:luoyushui": "tsx src/db/import-luoyushui.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",

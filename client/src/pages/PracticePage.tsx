@@ -952,7 +952,8 @@ export default function PracticePage() {
                         : selected
                           ? 'border-foreground/50 bg-muted/70'
                           : 'border-border bg-card',
-                      !locked && !reveal && 'hover:bg-muted/60',
+                      // 只在真正能 hover 的设备上生效：手机上 iOS 会把 hover 粘住，取消选择后选项仍留灰底
+                      !locked && !reveal && '[@media(hover:hover)]:hover:bg-muted/60',
                       locked && 'cursor-default',
                     )}
                   >
@@ -1137,15 +1138,9 @@ export default function PracticePage() {
                 <LockKeyhole className="size-6" />
               </div>
               <h2 className="text-heading font-semibold tracking-tight">练习已暂停</h2>
-              <Button className="mt-6 w-44" onClick={resume} loading={resuming}>
+              <Button className="mt-6 h-11 w-full max-w-[15rem] text-body font-semibold" onClick={resume} loading={resuming}>
                 <Play /> 继续练习
               </Button>
-              <Link
-                to="/records"
-                className="mt-4 text-meta text-muted-foreground underline-offset-4 hover:underline"
-              >
-                返回
-              </Link>
             </div>
           ) : null}
         </div>

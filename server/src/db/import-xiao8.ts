@@ -37,7 +37,7 @@ const datasetPath = path.resolve(
 const dbFile = process.env.DATABASE_PATH ?? path.join(ROOT, 'data/kaoyan.db');
 
 const COLLECTION = {
-  name: '肖秀荣2027考研政治冲刺8套卷',
+  name: '肖秀荣 2027 八套卷',
   publisher: '肖秀荣',
   year: 2027,
   description: '2027 肖秀荣八套卷，选择题（第 1—16 单选、第 17—33 多选）。来源：题库导出稿件，经内容审核修订。',

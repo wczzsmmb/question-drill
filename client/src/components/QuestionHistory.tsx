@@ -34,7 +34,7 @@ export function QuestionHistoryModal({
               <span className="h-3 w-px bg-border" />
               <span>第 {data.question.number} 题</span>
               <span className="h-3 w-px bg-border" />
-              <span>{data.question.type === 'single' ? '单选' : '多选'}</span>
+              <span>{data.question.type === 'single' ? '单选题' : '多选题'}</span>
               {data.archivedAt ? (
                 <>
                   <span className="h-3 w-px bg-border" />

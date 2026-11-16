@@ -11,7 +11,7 @@ const outDir = path.join(root, 'client', 'public', 'icons');
 fs.mkdirSync(outDir, { recursive: true });
 
 // iOS 会把透明底填成黑色，所以统一铺一层与 theme-color 一致的不透明底
-const BG = '#f5f2ec';
+const BG = '#F4F4F6';  // 与页面底色 / theme-color 保持一致
 
 const targets = [
   // file, size, logo 占比（maskable 要留安全区，图形缩到 60%）

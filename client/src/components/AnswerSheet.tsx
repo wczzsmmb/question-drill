@@ -32,7 +32,7 @@ const STATE_LABELS: Record<AnswerState, string> = {
   blank: '未答',
 };
 
-/** 答题卡：按单选 / 多选分组的题号网格，点题号即跳题 */
+/** 答题卡：按单选题 / 多选题分组的题号网格，点题号即跳题 */
 export function AnswerSheet({
   questions,
   currentId,
@@ -47,8 +47,8 @@ export function AnswerSheet({
   className?: string;
 }) {
   const groups = [
-    { type: 'single' as const, label: '单选', items: questions.filter((question) => question.type === 'single') },
-    { type: 'multi' as const, label: '多选', items: questions.filter((question) => question.type === 'multi') },
+    { type: 'single' as const, label: '单选题', items: questions.filter((question) => question.type === 'single') },
+    { type: 'multi' as const, label: '多选题', items: questions.filter((question) => question.type === 'multi') },
   ].filter((group) => group.items.length > 0);
 
   return (
@@ -83,7 +83,8 @@ export function AnswerSheet({
                   aria-label={`第 ${question.position} 题，${STATE_LABELS[state]}`}
                   aria-current={isCurrent ? 'true' : undefined}
                   className={cn(
-                    'flex h-9 w-full items-center justify-center rounded-md border text-label tabular-nums transition-[transform,background-color,border-color] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 focus-visible:ring-offset-2',
+                    // 方正的题号格：宽高相等，数字比原来大一号
+                    'flex aspect-square w-full items-center justify-center rounded-lg border text-title font-medium tabular-nums transition-[transform,background-color,border-color] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 focus-visible:ring-offset-2',
                     skin,
                   )}
                 >

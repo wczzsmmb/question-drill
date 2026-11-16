@@ -318,7 +318,7 @@ export default function QuestionPage() {
             {admin.paper.fullName} · 第 {admin.number} 题
           </h1>
           <p className="truncate text-meta tabular-nums text-muted-foreground">
-            {draft.type === 'single' ? '单选' : '多选'}
+            {draft.type === 'single' ? '单选题' : '多选题'}
             {latest ? ` · 最近 ${fmtDateTime(latest.answeredAt)}` : ' · 还没作答过'}
           </p>
         </div>
@@ -352,7 +352,7 @@ export default function QuestionPage() {
                     draft.type === type ? 'btn-ink font-medium' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  {type === 'single' ? '单选' : '多选'}
+                  {type === 'single' ? '单选题' : '多选题'}
                 </button>
               ))}
             </div>

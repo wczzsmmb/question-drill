@@ -397,7 +397,7 @@ export default function MistakesPage() {
                     filters.type === type ? 'btn-ink font-medium' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  {type === 'all' ? '全部' : type === 'single' ? '单选' : '多选'}
+                  {type === 'all' ? '全部' : type === 'single' ? '单选题' : '多选题'}
                 </button>
               ))}
             </div>
