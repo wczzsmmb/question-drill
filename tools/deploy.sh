@@ -100,10 +100,17 @@ if [ "$SEND_DB" = 1 ]; then
   echo "==> 数据库快照 $(du -h data/kaoyan.db | cut -f1)（远程原本：${REMOTE_HAS_DB}）"
   rm -rf "$STAGE/db"
   mkdir -p "$STAGE/db/data/attachments" "$STAGE/db/data/backups"
-  # 用 sqlite 自己的 .backup 做一致快照：直接 cp 会把 WAL 里的写入漏在外面，线上就是坏库
+  # 快照必须跟线上库文件解耦：先把 db + wal + shm 整体拷到临时目录，
+  # 在副本上做 .backup（WAL 会在副本里落定）。直接 cp 主库会漏 WAL 写入，
+  # 直接对线上文件开 sqlite 也可能把在跑的库搅坏。
   if command -v sqlite3 >/dev/null 2>&1; then
+    SNAP_TMP="$(mktemp -d)"
+    cp data/kaoyan.db "$SNAP_TMP/kaoyan.db"
+    [ -f data/kaoyan.db-wal ] && cp data/kaoyan.db-wal "$SNAP_TMP/kaoyan.db-wal"
+    [ -f data/kaoyan.db-shm ] && cp data/kaoyan.db-shm "$SNAP_TMP/kaoyan.db-shm"
     rm -f "$STAGE/db/data/kaoyan.db"
-    sqlite3 "file:data/kaoyan.db?mode=ro" ".backup '$STAGE/db/data/kaoyan.db'"
+    sqlite3 "$SNAP_TMP/kaoyan.db" ".backup '$STAGE/db/data/kaoyan.db'"
+    rm -rf "$SNAP_TMP"
     sqlite3 "$STAGE/db/data/kaoyan.db" "pragma integrity_check;" | head -1 | grep -qx ok || {
       echo "    数据库快照 integrity_check 未通过，中止部署" >&2; exit 1; }
   else
