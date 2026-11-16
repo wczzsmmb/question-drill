@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { usePersisted } from '../hooks/use-persisted';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, History } from 'lucide-react';
 import { api } from '../api/client';
@@ -25,7 +26,8 @@ export default function ResultPage() {
     () => api.get(`/practice-sessions/${sessionId}/result`),
     [sessionId],
   );
-  const [idx, setIdx] = useState(0);
+  // 复盘看到第几题也记下来：刷新/切回来不会跳回第一题
+  const [idx, setIdx] = usePersisted(`kaoyan.result.${sessionId}.idx`, 0);
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [selfBusy, setSelfBusy] = useState(false);
   const [historyQuestion, setHistoryQuestion] = useState<number | null>(null);

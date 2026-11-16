@@ -7,22 +7,31 @@ import { SessionRow } from '../components/SessionRow';
 import { Pagination } from '../components/ui/pagination';
 import { Select } from '../components/ui/form-controls';
 import { ErrorState, LoadingState } from '../components/ui/states';
+import { usePersisted } from '../hooks/use-persisted';
 import type { PaperSummary, SessionSummary } from '../types';
+
+const RECORD_FILTERS = { kind: 'all', status: 'all', paperId: '', page: 1 };
 
 export default function RecordsPage() {
   const [searchParams] = useSearchParams();
-  const [kind, setKind] = useState(searchParams.get('kind') ?? 'all');
-  const [status, setStatus] = useState(searchParams.get('status') ?? 'all');
-  const [paperId, setPaperId] = useState(searchParams.get('paperId') ?? '');
-  const [page, setPage] = useState(1);
+  // 记录页的筛选和页码也落盘：带参数的链接优先，其次是上次用的条件
+  const [filters, setFilters] = usePersisted('kaoyan.records.filters', {
+    ...RECORD_FILTERS,
+    kind: searchParams.get('kind') ?? RECORD_FILTERS.kind,
+    status: searchParams.get('status') ?? RECORD_FILTERS.status,
+    paperId: searchParams.get('paperId') ?? RECORD_FILTERS.paperId,
+  });
+  const { kind, status, paperId, page } = filters;
+  const setKind = (value: string) => setFilters((prev) => ({ ...prev, kind: value, page: 1 }));
+  const setStatus = (value: string) => setFilters((prev) => ({ ...prev, status: value, page: 1 }));
+  const setPaperId = (value: string) => setFilters((prev) => ({ ...prev, paperId: value, page: 1 }));
+  const setPage = (value: number) => setFilters((prev) => ({ ...prev, page: value }));
   const [items, setItems] = useState<SessionSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [nonce, setNonce] = useState(0);
   const papers = useAsync<PaperSummary[]>(() => api.get('/papers'));
-
-  useEffect(() => setPage(1), [kind, status, paperId]);
 
   useEffect(() => {
     let alive = true;

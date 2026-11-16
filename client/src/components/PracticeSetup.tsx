@@ -9,8 +9,19 @@ import { Modal } from './ui/responsive-dialog';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
 import { Switch } from './ui/switch';
 import { cn } from '../lib/cn';
+import { usePersisted } from '../hooks/use-persisted';
 
 const DURATION_PRESETS = [20, 25, 30, 40];
+
+/** 上次用过的练习设置：时长、计时、题序、选项序、判分方式 */
+const SETUP_KEY = 'kaoyan.practice.setup';
+const SETUP_DEFAULTS = {
+  duration: 0,
+  timed: true,
+  questionOrder: 'original' as 'original' | 'random',
+  optionOrder: 'original' as 'original' | 'random',
+  feedback: '' as '' | 'whole_paper' | 'per_question',
+};
 
 export interface PracticeSetupProps {
   open: boolean;
@@ -44,6 +55,7 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
   const [includeUnanswered, setIncludeUnanswered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<SessionKind>(props.kind);
+  const [saved, setSaved] = usePersisted(SETUP_KEY, SETUP_DEFAULTS);
 
   useEffect(() => {
     if (!props.open) return;
@@ -57,6 +69,12 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
     setFeedback(props.kind === 'full' ? 'whole_paper' : 'per_question');
     setQuestionOrder('original');
     setOptionOrder('original');
+    // 有上次的设置就沿用（时长按套卷默认值优先）
+    if (saved.duration > 0) setDuration(saved.duration);
+    setTimed(saved.timed);
+    setQuestionOrder(saved.questionOrder);
+    setOptionOrder(saved.optionOrder);
+    if (saved.feedback) setFeedback(saved.feedback);
   }, [
     props.open,
     props.defaultDuration,
@@ -69,6 +87,7 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
   ]);
 
   async function start() {
+    setSaved({ duration, timed, questionOrder, optionOrder, feedback });
     setBusy(true);
     try {
       const created = await api.post<{ id: number; sequenceNumber: number; session: SessionSummary }>(
@@ -175,7 +194,7 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
           </Row>
           <Row label="计时分钟" bordered>
             <div className="flex flex-wrap justify-end gap-1.5">
-              {DURATION_PRESETS.map((minutes) => {
+              {[...new Set([...DURATION_PRESETS, duration])].sort((a, b) => a - b).map((minutes) => {
                 const active = duration === minutes;
                 return (
                   <button

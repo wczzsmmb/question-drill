@@ -154,6 +154,8 @@ export default function StudyPage() {
   const card = cards[index] ?? null;
 
   const isCloze = card?.type === 'cloze';
+  /** 直接显示答案时不做翻转：卡片就是答案，点击不再翻面（挖空卡仍要点击揭示） */
+  const flippable = !autoReveal;
 
   // 换卡时回到“没翻开”的状态（挖空卡默认遮住挖空处）
   useEffect(() => {
@@ -390,7 +392,6 @@ export default function StudyPage() {
     );
   }
   if (done) {
-    const reviewed = tally.again + tally.hard + tally.good;
     return shell(
       <div className="app-card mt-3 flex flex-1 flex-col items-center justify-center px-6 text-center">
         <div className="mb-3 flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -400,7 +401,6 @@ export default function StudyPage() {
         <p className="mt-1 text-label tabular-nums text-muted-foreground">
           不会 {tally.again} · 模糊 {tally.hard} · 掌握 {tally.good}
         </p>
-        <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">本组 {reviewed} / {target || cards.length}</p>
         <div className="mt-5 flex gap-2">
           <Button asChild variant="secondary">
             <Link to="/cards">返回知识点</Link>
@@ -452,7 +452,7 @@ export default function StudyPage() {
       ) : null}
       {card.type === 'qa' && answerRest ? (
         <>
-          <p className="reading reading-strong w-full whitespace-pre-wrap text-center text-[calc(var(--reading-size)+1px)] text-foreground">
+          <p className="reading reading-strong w-full whitespace-pre-wrap text-left text-[calc(var(--reading-size)+1px)] text-foreground">
             {richText(answerLead)}
           </p>
           <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerRest)}</p>
@@ -488,19 +488,24 @@ export default function StudyPage() {
       <div className="app-card mt-3 flex min-h-0 flex-1 flex-col overflow-hidden p-0">
         <div className="relative min-h-0 flex-1 [perspective:1600px]">
           <div
-            role="button"
-            tabIndex={0}
-            aria-label={revealed ? '收起答案' : '查看答案'}
-            onClick={toggle}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                toggle();
-              }
-            }}
+            role={flippable ? 'button' : undefined}
+            tabIndex={flippable ? 0 : undefined}
+            aria-label={flippable ? (revealed ? '收起答案' : '查看答案') : undefined}
+            onClick={flippable ? toggle : undefined}
+            onKeyDown={
+              flippable
+                ? (event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      toggle();
+                    }
+                  }
+                : undefined
+            }
             className={cn(
-              'absolute inset-0 h-full w-full cursor-pointer [transform-style:preserve-3d] transition-transform duration-500 focus-visible:outline-none',
-              revealed && !isCloze && '[transform:rotateY(180deg)]',
+              'absolute inset-0 h-full w-full [transform-style:preserve-3d] focus-visible:outline-none',
+              flippable && 'cursor-pointer transition-transform duration-500',
+              flippable && revealed && !isCloze && '[transform:rotateY(180deg)]',
             )}
           >
             {/* 正面 */}
@@ -531,14 +536,16 @@ export default function StudyPage() {
                       ),
                     )}
                   </p>
-                ) : (
+                ) : flippable ? (
                   <div className="flex w-full items-center justify-center">{frontFace}</div>
+                ) : (
+                  <div className="flex w-full items-center justify-center">{backFace}</div>
                 )}
               </OverlayScroll>
             </span>
 
             {/* 背面 */}
-            {isCloze ? null : (
+            {isCloze || !flippable ? null : (
               <span className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
                 <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                   <div className="flex w-full items-center justify-center">{backFace}</div>

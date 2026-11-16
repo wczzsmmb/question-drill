@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ChevronRight, Search } from 'lucide-react';
 import { api, qs } from '../api/client';
@@ -22,6 +22,36 @@ import {
 } from '../types';
 
 const STUDY_CONFIG_KEY = 'kaoyan.study.config';
+const FILTER_KEY = 'kaoyan.cards.filters';
+
+/** 列表筛选条件落地存一份：从背诵/试题回到知识点，筛选条件、页码都还在原处 */
+interface StoredFilters {
+  source: string;
+  type: string;
+  collectionId: string;
+  paperId: string;
+  kpId: string;
+  search: string;
+  page: number;
+}
+
+function readFilters(): StoredFilters {
+  const fallback: StoredFilters = { source: 'all', type: 'all', collectionId: '', paperId: '', kpId: '', search: '', page: 1 };
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(FILTER_KEY) ?? '{}') as Partial<StoredFilters>;
+    return {
+      source: typeof raw.source === 'string' ? raw.source : fallback.source,
+      type: typeof raw.type === 'string' ? raw.type : fallback.type,
+      collectionId: typeof raw.collectionId === 'string' ? raw.collectionId : fallback.collectionId,
+      paperId: typeof raw.paperId === 'string' ? raw.paperId : fallback.paperId,
+      kpId: typeof raw.kpId === 'string' ? raw.kpId : fallback.kpId,
+      search: typeof raw.search === 'string' ? raw.search : fallback.search,
+      page: Number.isFinite(raw.page) && (raw.page as number) > 0 ? (raw.page as number) : 1,
+    };
+  } catch {
+    return fallback;
+  }
+}
 const CARD_CACHE_KEY = 'kaoyan.cards.cache';
 
 function readCardCache(key: string): { items: Card[]; total: number } | null {
@@ -61,14 +91,15 @@ function cardHeadline(card: Card): string {
 }
 
 export default function CardsPage() {
-  const [source, setSource] = useState('all');
-  const [type, setType] = useState('all');
+  const stored = useRef<StoredFilters>(readFilters()).current;
+  const [source, setSource] = useState(stored.source);
+  const [type, setType] = useState(stored.type);
   const requirement = 'all';
-  const [collectionId, setCollectionId] = useState('');
-  const [paperId, setPaperId] = useState('');
-  const [kpId, setKpId] = useState('');
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
+  const [collectionId, setCollectionId] = useState(stored.collectionId);
+  const [paperId, setPaperId] = useState(stored.paperId);
+  const [kpId, setKpId] = useState(stored.kpId);
+  const [searchInput, setSearchInput] = useState(stored.search);
+  const [search, setSearch] = useState(stored.search);
   const [studyOpen, setStudyOpen] = useState(false);
   const [progress, setProgress] = useState<CardProgress | null>(null);
   const [progressError, setProgressError] = useState(false);
@@ -83,7 +114,7 @@ export default function CardsPage() {
   const [autoReveal, setAutoReveal] = useState(savedConfig.autoReveal);
   const [minutes, setMinutes] = useState(savedConfig.minutes);
   const navigate = useNavigate();
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(stored.page);
   const cacheKey = JSON.stringify({ source, type, collectionId, paperId, kpId, searchInput, page });
   const initialCache = readCardCache(cacheKey);
   const [items, setItems] = useState<Card[]>(initialCache?.items ?? []);
@@ -104,7 +135,22 @@ export default function CardsPage() {
     const timer = window.setTimeout(() => setSearch(searchInput), 300);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
-  useEffect(() => setPage(1), [source, type, requirement, collectionId, paperId, kpId, search]);
+  // 只有筛选真的变了才回到第 1 页（首次挂载沿用存下来的页码）
+  const filterSig = `${source}|${type}|${requirement}|${collectionId}|${paperId}|${kpId}|${search}`;
+  const lastSig = useRef(filterSig);
+  useEffect(() => {
+    if (lastSig.current === filterSig) return;
+    lastSig.current = filterSig;
+    setPage(1);
+  }, [filterSig]);
+
+  // 筛选条件、页码都存一份，切页回来不用重选
+  useEffect(() => {
+    window.localStorage.setItem(
+      FILTER_KEY,
+      JSON.stringify({ source, type, collectionId, paperId, kpId, search, page }),
+    );
+  }, [source, type, collectionId, paperId, kpId, search, page]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -129,6 +175,7 @@ export default function CardsPage() {
           paperId: paperId || undefined,
           knowledgePointId: kpId || undefined,
           search: search || undefined,
+          order: 'progress' as const,
           page,
           pageSize: 20,
         })}`,

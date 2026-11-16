@@ -1,132 +1,241 @@
 #!/usr/bin/env node
 /**
- * 罗宇水整理 · 知识点入库（只写 knowledge_points）
+ * 罗宇水整理 · 整套题 + 背诵卡入库
  *
- * 数据来源：微信里那份《考研政治史纲时间线+重大会议+一页纸口诀（刷题记忆版）.html》，
- * 由 tools/parse-luoyushui.mjs 解析成 data/source/luoyushui-knowledge.json。
+ * 数据来源：《考研政治史纲时间线+重大会议+一页纸口诀（刷题记忆版）.html》
+ * → tools/parse-luoyushui.mjs → data/source/luoyushui-dataset.json
  *
- * 范围（用户 2026-11-16 明确）：
- * - 只产出知识点（knowledge_points），共 131 条：重大会议 31 条（M01–M31）+ 一页纸记忆卡 100 条（K001–K100）。
- * - 不产出卡片（cards）、不产出题目（questions）、不建题集/试卷。
+ * 结构：
+ * - 题集「罗宇水整理」
+ *   ├ 马原 / 政经 / 史纲 / 会议 / 其他（源文件选择、判断题）
+ *   └ 重大会议（31 个会议，内容 → 会议名）
+ * - 774 张背诵卡，每张挂在自己那一组的题目下（所以背诵页出处会随卡片变化）
  *
- * 幂等规则：
- * - 以 knowledge_points.name（含 M/K 编号）为唯一键 upsert；
- * - category 或 description 有变化才 UPDATE，未变不动，绝不改动手工编辑过的其他字段；
- * - 编号相同但名字变了（源文件改标题）算冲突，默认跳过并报告，--replace 才改名。
+ * 幂等：每次先删掉本套题集下的试卷与题目再重建，**卡片和复习记录保留**（按内容指纹复用）。
  *
  * 用法：
  *   npx tsx src/db/import-luoyushui.ts --dry-run
  *   npx tsx src/db/import-luoyushui.ts
- *   npx tsx src/db/import-luoyushui.ts --dataset ../../data/source/luoyushui-knowledge.json --replace
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDatabase } from './index.js';
+import { openDatabase, type DB } from './index.js';
+import { createCollection, createPaper } from '../services/paperService.js';
+import { createQuestion } from '../services/questionService.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../..');
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
-const replace = args.includes('--replace');
 const datasetPath = path.resolve(
   args.includes('--dataset')
     ? args[args.indexOf('--dataset') + 1]
-    : path.join(ROOT, 'data/source/luoyushui-knowledge.json'),
+    : path.join(ROOT, 'data/source/luoyushui-dataset.json'),
 );
 const dbFile = process.env.DATABASE_PATH ?? path.join(ROOT, 'data/kaoyan.db');
 
-interface KnowledgePointData {
-  code: string;
-  category: string;
+const SOURCE_KIND = '罗宇水整理';
+
+interface OptionData {
+  content: string;
+  isCorrect: boolean;
+}
+interface QuestionData {
+  number: number;
+  key: string;
+  type: 'single' | 'multi';
+  stem: string;
+  options: OptionData[];
+  analysis: string;
+}
+interface PaperData {
   name: string;
-  description: string;
-  source: string;
+  fullName: string;
+  questions: QuestionData[];
+}
+interface CardData {
+  questionKey: string;
+  chapter: string;
+  type: 'qa' | 'cloze';
+  title: string;
+  front: string;
+  back: string;
+  clozeText?: string;
 }
 
-const SOURCE_NOTE = '罗宇水整理';
+/** 卡片指纹：挖空位置也算（□ 占位），再去掉粗体与标点 */
+function fingerprint(type: string, text: string): string {
+  return `${type}|${String(text)
+    .replace(/\{\{[^}]*\}\}/g, '□')
+    .replace(/[*＿_]/g, '')
+    .replace(/[\s，。、；：！？“”‘’（）()「」《》·,.;:!?\-—]/g, '')
+    .toLowerCase()}`;
+}
+
+function ensureCollection(db: DB, input: { name: string; publisher: string; year: number; description: string }) {
+  const row = db
+    .prepare('SELECT id FROM collections WHERE name = ? AND year = ?')
+    .get(input.name, input.year) as { id: number } | undefined;
+  if (row) return row.id;
+  return createCollection(db, input).id;
+}
 
 function main() {
   if (!fs.existsSync(datasetPath)) {
     throw new Error(`找不到数据集：${datasetPath}，先跑 node tools/parse-luoyushui.mjs`);
   }
   const dataset = JSON.parse(fs.readFileSync(datasetPath, 'utf8')) as {
-    sourceFile?: string;
-    knowledgePoints: KnowledgePointData[];
+    collection: { name: string; publisher: string; year: number; description: string };
+    papers: PaperData[];
+    cards: CardData[];
   };
-  const points = dataset.knowledgePoints;
   const db = openDatabase(dbFile);
 
-  const byCat: Record<string, number> = {};
-  for (const p of points) byCat[p.category] = (byCat[p.category] ?? 0) + 1;
-
-  console.log(`数据集：${dataset.sourceFile ?? path.basename(datasetPath)}`);
+  const totalQuestions = dataset.papers.reduce((sum, paper) => sum + paper.questions.length, 0);
   console.log(
-    `知识点 ${points.length} 条：${Object.entries(byCat)
-      .map(([c, n]) => `${c} ${n}`)
-      .join(' / ')}`,
+    `数据集：${dataset.papers.length} 套 / ${totalQuestions} 题 / ${dataset.cards.length} 张卡`,
   );
 
-  const findByName = db.prepare('SELECT id, category, description FROM knowledge_points WHERE name = ?');
-  const findByCode = db.prepare("SELECT id, name FROM knowledge_points WHERE name LIKE ? AND category = ?");
-  const insert = db.prepare(
-    'INSERT INTO knowledge_points (name, category, description, created_at) VALUES (?, ?, ?, ?)',
+  const known = new Map<string, number>();
+  for (const row of db.prepare('SELECT id, type, front, cloze_text FROM cards').all() as {
+    id: number;
+    type: string;
+    front: string;
+    cloze_text: string;
+  }[]) {
+    known.set(fingerprint(row.type, row.front || row.cloze_text), row.id);
+  }
+
+  const insertCard = db.prepare(
+    `INSERT INTO cards (type, title, front, back, cloze_text, compare, trap, source_kind, edited,
+       review_status, layer, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, '[]', NULL, ?, 0, 'reviewed', 'default', ?, ?)`,
   );
-  const update = db.prepare('UPDATE knowledge_points SET name = ?, category = ?, description = ? WHERE id = ?');
+  const retitle = db.prepare('UPDATE cards SET title = ? WHERE title <> ? AND id = ?');
+  const link = db.prepare('INSERT OR IGNORE INTO card_questions (card_id, question_id) VALUES (?, ?)');
 
   const now = new Date().toISOString();
-  const report = { created: 0, updated: 0, unchanged: 0, renamed: 0, conflicts: [] as string[], skipped: 0 };
+  const report = { papers: 0, questions: 0, cardsNew: 0, cardsReused: 0, linked: 0 };
 
   const run = db.transaction(() => {
-    for (const p of points) {
-      const name = p.name.trim();
-      const existing = findByName.get(name) as
-        | { id: number; category: string; description: string }
-        | undefined;
+    const collectionId = ensureCollection(db, dataset.collection);
 
-      if (existing) {
-        if (existing.category === p.category && existing.description === p.description) {
-          report.unchanged += 1;
-          continue;
+    // 1. 重建本套题集下的试卷（题目、选项随之清掉；练习记录跟着题目一起走，卡片不受影响）
+    const oldPapers = db
+      .prepare('SELECT id, name FROM papers WHERE collection_id = ?')
+      .all(collectionId) as { id: number; name: string }[];
+    if (!dryRun) {
+      for (const paper of oldPapers) {
+        // 题目被这些表引用且没有级联，重建前先清干净（本套集是重生成的，旧练习记录一并作废）
+        const qIds = (
+          db.prepare('SELECT id FROM questions WHERE paper_id = ?').all(paper.id) as { id: number }[]
+        ).map((row) => row.id);
+        const sIds = (
+          db.prepare('SELECT id FROM practice_sessions WHERE paper_id = ?').all(paper.id) as { id: number }[]
+        ).map((row) => row.id);
+        const marks = (ids: number[]) => (ids.length ? `(${ids.join(',')})` : '(NULL)');
+        db.prepare(`DELETE FROM practice_events WHERE question_id IN ${marks(qIds)} OR session_id IN ${marks(sIds)}`).run();
+        db.prepare(
+          `DELETE FROM practice_session_questions WHERE question_id IN ${marks(qIds)} OR session_id IN ${marks(sIds)}`,
+        ).run();
+        for (const table of [
+          'question_attempts',
+          'self_assessments',
+          'mistake_notes',
+          'annotations',
+          'answer_evidence',
+          'question_guides',
+        ]) {
+          db.prepare(`DELETE FROM ${table} WHERE question_id IN ${marks(qIds)}`).run();
         }
-        report.updated += 1;
-        if (!dryRun) update.run(name, p.category, p.description, existing.id);
+        db.prepare('DELETE FROM practice_sessions WHERE paper_id = ?').run(paper.id);
+        db.prepare('DELETE FROM papers WHERE id = ?').run(paper.id);
+      }
+    }
+    console.log(
+      `${dryRun ? 'dry-run' : '重建'}：清掉旧试卷 ${oldPapers.length} 套（${oldPapers.map((p) => p.name).join('、') || '无'}）`,
+    );
+
+    // 2. 建试卷 + 题目
+    const questionIds = new Map<string, number>();
+    for (const paperData of dataset.papers) {
+      const minutes = Math.max(10, Math.ceil(paperData.questions.length * 1.1));
+      if (dryRun) {
+        for (const question of paperData.questions) questionIds.set(question.key, -1);
+        report.papers += 1;
+        report.questions += paperData.questions.length;
         continue;
       }
-
-      // 编号同名不同标题：源文件改过标题
-      const sameCode = findByCode.get(`${p.code} %`, p.category) as { id: number; name: string } | undefined;
-      if (sameCode) {
-        if (!replace) {
-          report.conflicts.push(`${p.code}：库里是「${sameCode.name}」，数据集是「${name}」（跳过，加 --replace 才改名）`);
-          report.skipped += 1;
-          continue;
-        }
-        report.renamed += 1;
-        if (!dryRun) update.run(name, p.category, p.description, sameCode.id);
-        continue;
+      const paper = createPaper(db, {
+        collectionId,
+        name: paperData.name,
+        fullName: paperData.fullName,
+        year: dataset.collection.year,
+        defaultDurationMinutes: Math.min(Math.max(minutes, 20), 180),
+      });
+      report.papers += 1;
+      for (const question of paperData.questions) {
+        const id = createQuestion(db, paper.id, {
+          number: question.number,
+          type: question.type,
+          stem: question.stem,
+          options: question.options,
+          defaultAnalysis: question.analysis,
+          score: 1,
+        });
+        questionIds.set(question.key, id);
+        report.questions += 1;
       }
+    }
 
-      report.created += 1;
-      if (!dryRun) insert.run(name, p.category, p.description, now);
+    // 3. 卡片：已有的复用（保留复习记录），没有的新建，然后挂到自己的题目下
+    for (const card of dataset.cards) {
+      const key = fingerprint(card.type, card.front || card.clozeText || '');
+      let cardId = known.get(key);
+      if (cardId) {
+        report.cardsReused += 1;
+        if (!dryRun) retitle.run(card.title ?? '', card.title ?? '', cardId);
+      } else {
+        report.cardsNew += 1;
+        if (dryRun) continue;
+        const info = insertCard.run(
+          card.type,
+          card.title ?? '',
+          card.front ?? '',
+          card.back ?? '',
+          card.clozeText ?? '',
+          SOURCE_KIND,
+          now,
+          now,
+        );
+        cardId = Number(info.lastInsertRowid);
+        known.set(key, cardId);
+      }
+      const questionId = questionIds.get(card.questionKey);
+      if (!questionId || questionId < 0) continue;
+      link.run(cardId, questionId);
+      report.linked += 1;
     }
   });
   run();
 
-  console.log(
-    `${dryRun ? 'dry-run' : '完成'}：新增 ${report.created} / 更新 ${report.updated} / 未变 ${report.unchanged}` +
-      ` / 改名 ${report.renamed} / 冲突 ${report.conflicts.length} / 跳过 ${report.skipped}`,
-  );
-  for (const c of report.conflicts) console.log(`  ! ${c}`);
-
-  const total = (
-    db.prepare('SELECT COUNT(*) AS n FROM knowledge_points').get() as { n: number }
+  const counts = db
+    .prepare(
+      `SELECT p.name, COUNT(q.id) AS n FROM papers p LEFT JOIN questions q ON q.paper_id = p.id
+       WHERE p.collection_id = (SELECT id FROM collections WHERE name = ? ORDER BY id DESC LIMIT 1)
+       GROUP BY p.id ORDER BY p.sequence`,
+    )
+    .all(dataset.collection.name) as { name: string; n: number }[];
+  const cards = (
+    db.prepare("SELECT COUNT(*) AS n FROM cards WHERE source_kind = ?").get(SOURCE_KIND) as { n: number }
   ).n;
-  const list = db
-    .prepare('SELECT category, COUNT(*) AS n FROM knowledge_points GROUP BY category ORDER BY n DESC')
-    .all() as { category: string; n: number }[];
-  console.log(`库内知识点合计 ${total} 条：${list.map((r) => `${r.category} ${r.n}`).join(' / ')}`);
-  console.log(`说明：本次只写知识点，没有卡片、没有题目（来源：${SOURCE_NOTE}）。`);
+
+  console.log(
+    `${dryRun ? 'dry-run' : '完成'}：${report.papers} 套 / ${report.questions} 题，` +
+      `卡片新增 ${report.cardsNew}、复用 ${report.cardsReused}，挂靠 ${report.linked} 次`,
+  );
+  console.log(`库内：${counts.map((row) => `${row.name} ${row.n} 题`).join(' / ')}；本套卡片 ${cards} 张`);
 }
 
 main();

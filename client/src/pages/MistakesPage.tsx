@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, ChevronRight, Search, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { api, qs } from '../api/client';
@@ -64,7 +64,11 @@ function readCache(key: string): { items: MistakeItem[]; total: number } | null 
 
 function readUi(): Partial<UiState> {
   try {
-    return JSON.parse(sessionStorage.getItem(UI_KEY) ?? '{}') as Partial<UiState>;
+    // 老版本存在 sessionStorage 里，先读它，再落到 localStorage（关掉重开也还在）
+    const raw = localStorage.getItem(UI_KEY) ?? sessionStorage.getItem(UI_KEY) ?? '{}';
+    const state = JSON.parse(raw) as Partial<UiState>;
+    localStorage.setItem(UI_KEY, raw);
+    return state;
   } catch {
     return {};
   }
@@ -101,12 +105,17 @@ export default function MistakesPage() {
     const timer = window.setTimeout(() => setSearch(searchInput), 300);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
+  // 只有筛选真的变了才回到第 1 页（首次挂载/刷新沿用存下来的页码）
+  const filterSig = JSON.stringify({ filters, search });
+  const lastSig = useRef(filterSig);
   useEffect(() => {
+    if (lastSig.current === filterSig) return;
+    lastSig.current = filterSig;
     setPage(1);
-  }, [filters, search]);
+  }, [filterSig]);
   useEffect(() => {
     const state: UiState = { filters, searchInput, page, selectMode, selected };
-    sessionStorage.setItem(UI_KEY, JSON.stringify(state));
+    localStorage.setItem(UI_KEY, JSON.stringify(state));
   }, [filters, searchInput, page, selectMode, selected]);
 
   useEffect(() => {
