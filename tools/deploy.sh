@@ -100,7 +100,15 @@ if [ "$SEND_DB" = 1 ]; then
   echo "==> 数据库快照 $(du -h data/kaoyan.db | cut -f1)（远程原本：${REMOTE_HAS_DB}）"
   rm -rf "$STAGE/db"
   mkdir -p "$STAGE/db/data/attachments" "$STAGE/db/data/backups"
-  cp data/kaoyan.db "$STAGE/db/data/kaoyan.db"
+  # 用 sqlite 自己的 .backup 做一致快照：直接 cp 会把 WAL 里的写入漏在外面，线上就是坏库
+  if command -v sqlite3 >/dev/null 2>&1; then
+    rm -f "$STAGE/db/data/kaoyan.db"
+    sqlite3 "file:data/kaoyan.db?mode=ro" ".backup '$STAGE/db/data/kaoyan.db'"
+    sqlite3 "$STAGE/db/data/kaoyan.db" "pragma integrity_check;" | head -1 | grep -qx ok || {
+      echo "    数据库快照 integrity_check 未通过，中止部署" >&2; exit 1; }
+  else
+    cp data/kaoyan.db "$STAGE/db/data/kaoyan.db"
+  fi
   if [ -d data/attachments ] && [ -n "$(ls -A data/attachments 2>/dev/null)" ]; then
     cp -R data/attachments/. "$STAGE/db/data/attachments/"
   fi
