@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Check, ChevronLeft, MoreVertical } from 'lucide-react';
 import { api, qs } from '../api/client';
-import { useAsync } from '../api/hooks';
 import { Button } from '../components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { OverlayScroll } from '../components/ui/overlay-scroll';
@@ -73,35 +72,66 @@ export default function StudyPage() {
   );
   const depsKey = `${id ?? ''}|${searchParams.toString()}`;
 
-  const { data, loading, error, reload, refresh } = useAsync<{ cards: Card[] }>(async () => {
-    if (id) {
-      const card = await api.get<Card>(`/cards/${id}`);
-      return { cards: [card] };
-    }
-    const base = { ...filters, order: 'progress' as const };
-    // 只刷一组时问服务端要刚好这么多：服务端按“最久没刷”排序，每刷一批这批就沉底
-    if (!shuffle && groupSize > 0) {
-      const list = await api.get<{ items: Card[] }>(`/cards${qs({ ...base, pageSize: groupSize, page: 1 })}`);
-      return { cards: list.items };
-    }
-    // “全部”或随机顺序：分页拉全，不能只拉前 100 张
-    const pageSize = 500;
-    const first = await api.get<{ items: Card[]; total: number }>(`/cards${qs({ ...base, pageSize, page: 1 })}`);
-    const items = [...first.items];
-    for (let page = 2; items.length < first.total && first.items.length > 0; page += 1) {
-      const next = await api.get<{ items: Card[]; total: number }>(`/cards${qs({ ...base, pageSize, page })}`);
-      if (next.items.length === 0) break;
-      items.push(...next.items);
-    }
-    return { cards: items };
-  }, [depsKey]);
+  // 分页加载：默认一次只拉 40 张（只刷一组时刚好拉这一组），往后刷到边缘再补一页
+  const CHUNK = 40;
+  const chunkSize = !shuffle && groupSize > 0 ? groupSize : CHUNK;
+  const [deck, setDeck] = useState<Card[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
+  const deckRef = useRef<Card[]>([]);
+  const loadingMoreRef = useRef(false);
+
+  const fetchChunk = useCallback(
+    async (page: number) => {
+      const result = await api.get<{ items: Card[]; total: number }>(
+        `/cards${qs({ ...filters, order: 'progress' as const, pageSize: chunkSize, page })}`,
+      );
+      const items = shuffle ? [...result.items].sort(() => Math.random() - 0.5) : result.items;
+      return { items, total: result.total };
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [depsKey, chunkSize, shuffle],
+  );
 
   useEffect(() => {
+    let alive = true;
+    deckRef.current = [];
+    setDeck([]);
+    setTotal(0);
+    setError(null);
+    setLoading(true);
     setIndex(0);
     setRevealed(false);
     setRatings({});
     setDone(false);
-  }, [depsKey]);
+    (async () => {
+      if (id) {
+        const card = await api.get<Card>(`/cards/${id}`);
+        if (!alive) return;
+        deckRef.current = [card];
+        setDeck([card]);
+        setTotal(1);
+        return;
+      }
+      const first = await fetchChunk(1);
+      if (!alive) return;
+      deckRef.current = first.items;
+      setDeck(first.items);
+      setTotal(first.total);
+    })()
+      .catch((err) => {
+        if (alive) setError(err as Error);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [depsKey, reloadToken, fetchChunk, id]);
 
   useEffect(() => {
     if (limitMs <= 0) return;
@@ -115,11 +145,12 @@ export default function StudyPage() {
     if (limitMs > 0 && remainingMs === 0 && !done) setDone(true);
   }, [limitMs, remainingMs, done]);
 
-  const allCards = data?.cards ?? [];
-  const cards = useMemo(() => {
-    const pool = shuffle ? [...allCards].sort(() => Math.random() - 0.5) : allCards;
-    return groupSize > 0 ? pool.slice(0, groupSize) : pool;
-  }, [allCards, groupSize, shuffle]);
+  const target = useMemo(() => {
+    if (id) return 1;
+    const known = total || deck.length;
+    return groupSize > 0 ? Math.min(known, groupSize) : known;
+  }, [id, total, deck.length, groupSize]);
+  const cards = useMemo(() => deck.slice(0, target), [deck, target]);
   const card = cards[index] ?? null;
 
   const isCloze = card?.type === 'cloze';
@@ -150,9 +181,47 @@ export default function StudyPage() {
     }
   }
 
-  function next() {
-    if (index + 1 >= cards.length) setDone(true);
-    else setIndex((value) => value + 1);
+  /** 往后补一页：只在快刷到末尾时才拉，不阻塞当前这张卡 */
+  async function loadMore() {
+    if (id || loadingMoreRef.current) return;
+    const current = deckRef.current;
+    if (total > 0 && current.length >= total) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const page = Math.floor(current.length / chunkSize) + 1;
+      const result = await fetchChunk(page);
+      if (result.items.length === 0) {
+        setTotal(current.length);
+        return;
+      }
+      const merged = [...current, ...result.items];
+      deckRef.current = merged;
+      setDeck(merged);
+      setTotal(result.total);
+    } catch {
+      /* 断网/超时：保留已加载的，下次 next 再试 */
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }
+
+  async function next() {
+    const nextIndex = index + 1;
+    if (nextIndex < cards.length) {
+      setIndex(nextIndex);
+      // 剩不到 8 张就在后台预取下一页，刷起来感觉不到加载
+      if (cards.length - nextIndex <= 8 && deckRef.current.length < target) void loadMore();
+      return;
+    }
+    if (cards.length >= target) {
+      setDone(true);
+      return;
+    }
+    await loadMore();
+    if (deckRef.current.length > nextIndex) setIndex(nextIndex);
+    else setDone(true);
   }
 
   function prev() {
@@ -160,12 +229,25 @@ export default function StudyPage() {
     setIndex((value) => value - 1);
   }
 
-  function restart() {
+  async function restart() {
+    setDone(false);
     setIndex(0);
     setRevealed(autoReveal);
     setRatings({});
-    setDone(false);
-    void refresh();
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      // 重新拉第一页：刚评过级的卡已经沉到队尾，这一页自然就是下一批
+      const first = await fetchChunk(1);
+      deckRef.current = first.items;
+      setDeck(first.items);
+      setTotal(first.total);
+    } catch {
+      /* 失败就留在完成页 */
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
   }
 
   const counter = (
@@ -180,7 +262,7 @@ export default function StudyPage() {
         </>
       ) : null}
       <span>
-        {cards.length === 0 ? 0 : index + 1}/{cards.length}
+        {cards.length === 0 ? 0 : index + 1}/{target || cards.length}
       </span>
     </span>
   );
@@ -289,7 +371,7 @@ export default function StudyPage() {
   if (error) {
     return shell(
       <div className="app-card mt-3 flex-1">
-        <ErrorState error={error} onRetry={reload} />
+        <ErrorState error={error} onRetry={() => setReloadToken((value) => value + 1)} />
       </div>,
     );
   }
@@ -318,12 +400,12 @@ export default function StudyPage() {
         <p className="mt-1 text-label tabular-nums text-muted-foreground">
           不会 {tally.again} · 模糊 {tally.hard} · 掌握 {tally.good}
         </p>
-        <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">本组 {reviewed} / {cards.length}</p>
+        <p className="mt-0.5 text-meta tabular-nums text-muted-foreground">本组 {reviewed} / {target || cards.length}</p>
         <div className="mt-5 flex gap-2">
           <Button asChild variant="secondary">
             <Link to="/cards">返回知识点</Link>
           </Button>
-          <Button onClick={restart}>再来一组</Button>
+          <Button onClick={() => void restart()}>再来一组</Button>
         </div>
       </div>,
     );
@@ -503,7 +585,12 @@ export default function StudyPage() {
           >
             上一题
           </Button>
-          <Button type="button" onClick={next} className="h-11 rounded-xl text-body font-semibold">
+          <Button
+            type="button"
+            onClick={() => void next()}
+            loading={loadingMore && index + 1 >= cards.length}
+            className="h-11 rounded-xl text-body font-semibold"
+          >
             下一题
           </Button>
         </div>
