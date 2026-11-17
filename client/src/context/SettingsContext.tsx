@@ -9,7 +9,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   readingLetterSpacing: 0,
   timerMinutes: 40,
   autoPauseOnHidden: true,
-  reviewIntervals: { again: 1, hard: 3, good: [1, 3, 7, 15, 30, 60, 90] },
+  reviewIntervals: { again: 1, hard: 3, good: [1, 3, 7, 15, 30, 60, 90], seen: 1 },
   showDemoNotice: true,
   soundEnabled: true,
   headerMode: 'date',

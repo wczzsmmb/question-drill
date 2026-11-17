@@ -186,7 +186,7 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post('/cards/:id/review', (req) => {
     const id = requireNum((req.params as { id: string }).id, '卡片');
-    const body = parse(z.object({ rating: z.enum(['again', 'hard', 'good']) }), req.body);
+    const body = parse(z.object({ rating: z.enum(['again', 'hard', 'good', 'seen']) }), req.body);
     return reviewCard(db(), id, body.rating);
   });
 

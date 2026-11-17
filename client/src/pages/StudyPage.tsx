@@ -41,6 +41,10 @@ export default function StudyPage() {
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [ratings, setRatings] = useState<Record<number, CardRating>>({});
+  /** 已经按"翻过一张"记过一次的卡，回头再看不再重复计数 */
+  const seenRef = useRef<Set<number>>(new Set());
+  /** 点过评级的卡（已经有了自己的复习记录，翻页时不再补 seen） */
+  const ratedRef = useRef<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -107,6 +111,8 @@ export default function StudyPage() {
     setIndex(0);
     setRevealed(false);
     setRatings({});
+    seenRef.current = new Set();
+    ratedRef.current = new Set();
     setDone(false);
     (async () => {
       if (id) {
@@ -171,6 +177,7 @@ export default function StudyPage() {
 
   async function rate(rating: CardRating) {
     if (!card) return;
+    ratedRef.current.add(card.id);
     const current = ratings[card.id];
     if (current === rating) return;
     setRatings((prev) => ({ ...prev, [card.id]: rating }));
@@ -210,7 +217,19 @@ export default function StudyPage() {
     }
   }
 
+  /** 翻到下一张也算复习过一次（没点评级时补一条 seen 记录） */
+  function countAdvance(currentCard: Card | null | undefined) {
+    if (!currentCard) return;
+    if (ratedRef.current.has(currentCard.id) || ratings[currentCard.id]) return; // 评级那条记录就算数了
+    if (seenRef.current.has(currentCard.id)) return;
+    seenRef.current.add(currentCard.id);
+    api.post(`/cards/${currentCard.id}/review`, { rating: 'seen' }).catch(() => {
+      /* 断网时先本地放行，下次进来还会再抽到 */
+    });
+  }
+
   async function next() {
+    countAdvance(card);
     const nextIndex = index + 1;
     if (nextIndex < cards.length) {
       setIndex(nextIndex);
@@ -254,6 +273,8 @@ export default function StudyPage() {
     setIndex(0);
     setRevealed(autoReveal);
     setRatings({});
+    seenRef.current = new Set();
+    ratedRef.current = new Set();
     loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
@@ -441,15 +462,15 @@ export default function StudyPage() {
     setRevealed((value) => !value);
   };
 
+  // 正面：标题在上，正文在下；正文靠左，整块在卡片里垂直居中
+  const frontTitle = card.type === 'qa' && card.front ? card.title : '';
   const frontFace = (
-    <div className="flex w-full flex-col items-center gap-3 text-center">
-      <h2 className="reading reading-strong whitespace-pre-wrap text-center text-foreground">
+    <div className="flex w-full flex-col gap-2 text-left">
+      {frontTitle ? <p className="text-meta text-muted-foreground">{richText(frontTitle)}</p> : null}
+      <h2 className="reading reading-strong whitespace-pre-wrap text-left text-foreground">
         {richText(question)}
         {card.type === 'trap' && card.trap ? <span>“{richText(card.trap.statement)}”</span> : null}
       </h2>
-      {card.type === 'qa' && card.title ? (
-        <p className="text-meta text-muted-foreground">{richText(card.title)}</p>
-      ) : null}
     </div>
   );
 
@@ -464,7 +485,7 @@ export default function StudyPage() {
   const backFace = (
     <div className="flex w-full flex-col items-center gap-3">
       {backTitle ? (
-        <p className="reading-sm w-full whitespace-pre-wrap border-b border-border pb-2.5 text-center text-muted-foreground">
+        <p className="reading-sm w-full whitespace-pre-wrap border-b border-border pb-2.5 text-left text-muted-foreground">
           {richText(backTitle)}
         </p>
       ) : null}
@@ -535,29 +556,32 @@ export default function StudyPage() {
             >
               <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                 {isCloze ? (
-                  <p className="reading whitespace-pre-wrap text-left text-foreground">
-                    {cloze.map((segment, i) =>
-                      segment.hidden ? (
-                        revealed ? (
-                          <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
-                            {segment.text}
-                          </mark>
+                  <div className="flex w-full flex-col gap-2 text-left">
+                    {card.title ? <p className="text-meta text-muted-foreground">{richText(card.title)}</p> : null}
+                    <p className="reading whitespace-pre-wrap text-left text-foreground">
+                      {cloze.map((segment, i) =>
+                        segment.hidden ? (
+                          revealed ? (
+                            <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
+                              {segment.text}
+                            </mark>
+                          ) : (
+                            <span
+                              key={i}
+                              aria-hidden
+                              className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
+                            />
+                          )
                         ) : (
-                          <span
-                            key={i}
-                            aria-hidden
-                            className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
-                          />
-                        )
-                      ) : (
-                        <span key={i}>{segment.text}</span>
-                      ),
+                          <span key={i}>{segment.text}</span>
+                        ),
                     )}
-                  </p>
+                    </p>
+                  </div>
                 ) : flippable ? (
-                  <div className="flex w-full items-center justify-center">{frontFace}</div>
+                  <div className="w-full">{frontFace}</div>
                 ) : (
-                  <div className="flex w-full items-center justify-center">{backFace}</div>
+                  <div className="w-full">{backFace}</div>
                 )}
               </OverlayScroll>
             </span>
@@ -566,7 +590,7 @@ export default function StudyPage() {
             {isCloze || !flippable ? null : (
               <span className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
                 <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
-                  <div className="flex w-full items-center justify-center">{backFace}</div>
+                  <div className="w-full">{backFace}</div>
                 </OverlayScroll>
               </span>
             )}

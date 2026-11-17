@@ -76,18 +76,35 @@ function readCardCache(key: string): { items: Card[]; total: number } | null {
   }
 }
 
-function readStudyConfig(): { groupSize: number; shuffle: boolean; autoReveal: boolean; minutes: number } {
-  const fallback = { groupSize: 10, shuffle: false, autoReveal: false, minutes: 0 };
+interface StudyConfig {
+  groupSize: number;
+  shuffle: boolean;
+  autoReveal: boolean;
+  minutes: number;
+  /** 是否沿用列表筛选范围抽卡（默认开） */
+  inheritFilters: boolean;
+}
+
+const FALLBACK_STUDY_CONFIG: StudyConfig = {
+  groupSize: 10,
+  shuffle: false,
+  autoReveal: false,
+  minutes: 0,
+  inheritFilters: true,
+};
+
+function readStudyConfig(): StudyConfig {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(STUDY_CONFIG_KEY) ?? '{}') as Partial<typeof fallback>;
+    const raw = JSON.parse(window.localStorage.getItem(STUDY_CONFIG_KEY) ?? '{}') as Partial<StudyConfig>;
     return {
-      groupSize: typeof raw.groupSize === 'number' ? raw.groupSize : fallback.groupSize,
-      shuffle: !!raw.shuffle,
-      autoReveal: !!raw.autoReveal,
-      minutes: typeof raw.minutes === 'number' ? raw.minutes : fallback.minutes,
+      groupSize: typeof raw.groupSize === 'number' ? raw.groupSize : FALLBACK_STUDY_CONFIG.groupSize,
+      shuffle: raw.shuffle ?? FALLBACK_STUDY_CONFIG.shuffle,
+      autoReveal: raw.autoReveal ?? FALLBACK_STUDY_CONFIG.autoReveal,
+      minutes: typeof raw.minutes === 'number' ? raw.minutes : FALLBACK_STUDY_CONFIG.minutes,
+      inheritFilters: raw.inheritFilters ?? FALLBACK_STUDY_CONFIG.inheritFilters,
     };
   } catch {
-    return fallback;
+    return FALLBACK_STUDY_CONFIG;
   }
 }
 
@@ -99,6 +116,11 @@ function cardHeadline(card: Card): string {
     .replace(/\s+/g, ' ')
     .trim();
   return text || '未命名卡片';
+}
+
+interface StudyScope {
+  [key: string]: string | number | boolean | null | undefined;
+  excludeTypes: string;
 }
 
 export default function CardsPage() {
@@ -125,6 +147,7 @@ export default function CardsPage() {
   const [shuffle, setShuffle] = useState(savedConfig.shuffle);
   const [autoReveal, setAutoReveal] = useState(savedConfig.autoReveal);
   const [minutes, setMinutes] = useState(savedConfig.minutes);
+  const [inheritFilters, setInheritFilters] = useState(savedConfig.inheritFilters);
   const navigate = useNavigate();
   const [page, setPage] = useState(stored.page);
   const cacheKey = JSON.stringify({ source, type, collectionId, paperId, kpId, searchInput, page, favorite });
@@ -167,9 +190,9 @@ export default function CardsPage() {
   useEffect(() => {
     window.localStorage.setItem(
       STUDY_CONFIG_KEY,
-      JSON.stringify({ groupSize, shuffle, autoReveal, minutes }),
+      JSON.stringify({ groupSize, shuffle, autoReveal, minutes, inheritFilters }),
     );
-  }, [groupSize, shuffle, autoReveal, minutes]);
+  }, [groupSize, shuffle, autoReveal, minutes, inheritFilters]);
 
   useEffect(() => {
     let alive = true;
@@ -215,19 +238,7 @@ export default function CardsPage() {
     if (!studyOpen) return;
     let alive = true;
     api
-      .get<CardProgress>(
-        `/cards/progress${qs({
-          source: source === 'all' ? undefined : source,
-          type: type === 'all' ? undefined : type,
-          excludeTypes: 'compare,trap',
-          studyRequirement: requirement === 'all' ? undefined : requirement,
-          collectionId: collectionId || undefined,
-          paperId: paperId || undefined,
-          knowledgePointId: kpId || undefined,
-          search: search || undefined,
-          favorite: favorite || undefined,
-        })}`,
-      )
+      .get<CardProgress>(`/cards/progress${qs(studyScope)}`)
       .then((result) => {
         if (!alive) return;
         setProgress(result);
@@ -241,7 +252,22 @@ export default function CardsPage() {
     return () => {
       alive = false;
     };
-  }, [studyOpen, source, type, requirement, collectionId, paperId, kpId, search, favorite, refreshToken, progressToken]);
+  }, [studyOpen, inheritFilters, source, type, requirement, collectionId, paperId, kpId, search, favorite, refreshToken, progressToken]);
+
+  /** 当前列表的筛选条件（只影响"看"的内容） */
+  const filterScope: StudyScope = {
+    type: type === 'all' ? undefined : type,
+    excludeTypes: 'compare,trap',
+    studyRequirement: requirement === 'all' ? undefined : requirement,
+    collectionId: collectionId || undefined,
+    paperId: paperId || undefined,
+    knowledgePointId: kpId || undefined,
+    source: source === 'all' ? undefined : source,
+    search: search || undefined,
+    favorite: favorite || undefined,
+  };
+  /** 背诵真正用的范围：配置里开了"继承筛选"才带列表筛选，否则全库抽卡 */
+  const studyScope: StudyScope = inheritFilters ? filterScope : { excludeTypes: 'compare,trap' };
 
   async function toggleFavorite(card: Card) {
     const next = !card.favorite;
@@ -257,15 +283,11 @@ export default function CardsPage() {
     setResetting(true);
     try {
       const result = await api.post<{ cleared: number }>('/cards/reviews/reset', {
-        type: type === 'all' ? undefined : type,
+        ...studyScope,
+        collectionId: studyScope.collectionId ? Number(studyScope.collectionId) : undefined,
+        paperId: studyScope.paperId ? Number(studyScope.paperId) : undefined,
+        knowledgePointId: studyScope.knowledgePointId ? Number(studyScope.knowledgePointId) : undefined,
         excludeTypes: ['compare', 'trap'],
-        studyRequirement: requirement === 'all' ? undefined : requirement,
-        collectionId: collectionId ? Number(collectionId) : undefined,
-        paperId: paperId ? Number(paperId) : undefined,
-        knowledgePointId: kpId ? Number(kpId) : undefined,
-        source: source === 'all' ? undefined : source,
-        search: search || undefined,
-        favorite: favorite || undefined,
       });
       setResetCleared(result.cleared);
       setConfirmReset(false);
@@ -275,16 +297,7 @@ export default function CardsPage() {
     }
   }
 
-  const query = qs({
-    type: type === 'all' ? undefined : type,
-    excludeTypes: 'compare,trap',
-    studyRequirement: requirement === 'all' ? undefined : requirement,
-    collectionId: collectionId || undefined,
-    paperId: paperId || undefined,
-    knowledgePointId: kpId || undefined,
-    source: source === 'all' ? undefined : source,
-    favorite: favorite || undefined,
-  });
+  const query = qs(studyScope);
   const suffix = query ? `&${query.slice(1)}` : '';
 
   function startStudy() {
@@ -441,10 +454,14 @@ export default function CardsPage() {
           </Button>
           <Button
             className="h-11 flex-1 text-body font-semibold transition-transform active:scale-[0.99]"
-            disabled={total === 0}
+            disabled={inheritFilters && total === 0}
             onClick={startStudy}
           >
-            开始背诵 <span className="ml-1 tabular-nums">{Math.min(total, groupSize || total)}</span> 张
+            开始背诵
+            <span className="ml-1 tabular-nums">
+              {inheritFilters ? Math.min(total, groupSize || total) : groupSize || '全部'}
+            </span>
+            张
           </Button>
         </div>
       </div>
@@ -502,6 +519,12 @@ export default function CardsPage() {
               ))}
             </div>
           </div>
+          <Row
+            label="只刷筛选内的卡"
+            hint={`开启后按当前列表的筛选范围抽卡（共 ${total} 张）；关闭则从全部知识点抽`}
+          >
+            <Switch checked={inheritFilters} onCheckedChange={setInheritFilters} aria-label="只刷筛选内的卡" />
+          </Row>
           <Row label="随机顺序">
             <Switch checked={shuffle} onCheckedChange={setShuffle} />
           </Row>
@@ -584,10 +607,13 @@ function Stat({ label, value }: { label: string; value: number | undefined }) {
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex min-h-11 items-center justify-between gap-3 border-t border-border pt-3">
-      <span className="text-body text-foreground">{label}</span>
+      <div className="min-w-0">
+        <div className="text-body text-foreground">{label}</div>
+        {hint ? <div className="mt-0.5 text-meta leading-4 text-muted-foreground">{hint}</div> : null}
+      </div>
       {children}
     </div>
   );

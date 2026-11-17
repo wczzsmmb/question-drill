@@ -31,6 +31,7 @@ export function systemRoutes(app: FastifyInstance, ctx: AppContext) {
             again: z.number().optional(),
             hard: z.number().optional(),
             good: z.array(z.number()).optional(),
+            seen: z.number().optional(),
           })
           .optional(),
         showDemoNotice: z.boolean().optional(),

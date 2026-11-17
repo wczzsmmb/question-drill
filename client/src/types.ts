@@ -647,7 +647,7 @@ export interface Card {
     collectionName: string;
   }[];
   review: {
-    lastRating: CardRating | null;
+    lastRating: CardRating | 'seen' | null;
     lastReviewedAt: string | null;
     nextDueAt: string | null;
     intervalDays: number | null;
@@ -656,7 +656,7 @@ export interface Card {
   needsUpdate: boolean;
   reviews?: {
     id: number;
-    rating: CardRating;
+    rating: CardRating | 'seen';
     reviewedAt: string;
     nextDueAt: string;
     intervalDays: number;
@@ -696,7 +696,7 @@ export interface AppSettings {
   readingLetterSpacing: number;
   timerMinutes: number;
   autoPauseOnHidden: boolean;
-  reviewIntervals: { again: number; hard: number; good: number[] };
+  reviewIntervals: { again: number; hard: number; good: number[]; seen: number };
   showDemoNotice: boolean;
   /** 答题、交卷提示音 */
   soundEnabled: boolean;
@@ -762,7 +762,7 @@ export interface Stats {
     total: number;
     due: number;
     reviewedToday: number;
-    ratingsLast30Days: { rating: CardRating; n: number }[];
+    ratingsLast30Days: { rating: CardRating | 'seen'; n: number }[];
   };
 }
 

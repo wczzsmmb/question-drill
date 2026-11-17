@@ -1,8 +1,15 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest, notFound, parseJson } from '../lib/http.js';
+import {
+  getReviewIntervals,
+  getReviewPolicy,
+  type ReviewHistoryEntry,
+  type StoredReviewRating,
+} from './reviewPolicy.js';
 
 export type CardType = 'qa' | 'cloze' | 'compare' | 'trap';
 export type CardRating = 'again' | 'hard' | 'good';
+export { getReviewIntervals as getCardIntervals } from './reviewPolicy.js';
 
 export interface CompareItem {
   label: string;
@@ -48,21 +55,6 @@ export interface CardFilter {
   pageSize?: number;
   /** recent：最近改动优先（列表页）；progress：最久没刷 / 没刷过的优先（背诵页轮转） */
   order?: 'recent' | 'progress';
-}
-
-const DEFAULT_INTERVALS = { again: 1, hard: 3, good: [1, 3, 7, 15, 30, 60, 90] };
-
-export function getCardIntervals(db: DB): { again: number; hard: number; good: number[] } {
-  const row = db.prepare("SELECT value FROM settings WHERE key = 'reviewIntervals'").get() as
-    | { value: string }
-    | undefined;
-  const parsed = row ? parseJson<Partial<typeof DEFAULT_INTERVALS>>(row.value, {}) : {};
-  const good = Array.isArray(parsed.good) && parsed.good.length > 0 ? parsed.good.map(Number).filter((n) => n > 0) : DEFAULT_INTERVALS.good;
-  return {
-    again: Number(parsed.again) > 0 ? Number(parsed.again) : DEFAULT_INTERVALS.again,
-    hard: Number(parsed.hard) > 0 ? Number(parsed.hard) : DEFAULT_INTERVALS.hard,
-    good: good.length ? good : DEFAULT_INTERVALS.good,
-  };
 }
 
 export function currentAnalysisVersion(db: DB, questionId: number): { version: number; text: string } {
@@ -392,32 +384,34 @@ export function setCardFavorite(db: DB, id: number, favorite: boolean) {
   return { favorite };
 }
 
-export function reviewCard(db: DB, id: number, rating: CardRating) {
-  if (!['again', 'hard', 'good'].includes(rating)) throw badRequest('复习评价无效');
-  const intervals = getCardIntervals(db);
+/**
+ * 记录一次复习。rating 传 'seen' 表示"只是翻到下一张、没点评级"，
+ * 同样计入复习次数与到期时间，具体间隔交给 reviewPolicy 决定。
+ */
+export function reviewCard(db: DB, id: number, rating: StoredReviewRating) {
+  if (!['again', 'hard', 'good', 'seen'].includes(rating)) throw badRequest('复习评价无效');
   const card = db.prepare('SELECT id FROM cards WHERE id = ?').get(id);
   if (!card) throw notFound('背诵卡不存在');
-  const history = db
-    .prepare("SELECT interval_days, rating FROM card_reviews WHERE card_id=? AND rating<>'again' ORDER BY id DESC LIMIT 1")
-    .get(id) as { interval_days: number; rating: string } | undefined;
-  let intervalDays: number;
-  if (rating === 'again') intervalDays = intervals.again;
-  else if (rating === 'hard') intervalDays = intervals.hard;
-  else {
-    const prev = history ? Number(history.interval_days) : 0;
-    const next = intervals.good.find((v) => v > prev);
-    intervalDays = next ?? intervals.good[intervals.good.length - 1];
-  }
-  const reviewedAt = nowIso();
-  const nextDue = new Date(Date.now() + intervalDays * 86_400_000).toISOString();
+  const rows = db
+    .prepare('SELECT rating, interval_days FROM card_reviews WHERE card_id=? ORDER BY id DESC LIMIT 30')
+    .all(id) as { rating: string; interval_days: number | null }[];
+  const history: ReviewHistoryEntry[] = rows.map((row) => ({
+    rating: row.rating,
+    intervalDays: row.interval_days,
+  }));
+  const policy = getReviewPolicy(db);
+  const intervals = getReviewIntervals(db);
+  const reviewedAt = new Date();
+  const schedule = policy.schedule({ rating, history, intervals, now: reviewedAt });
   db.prepare(
     'INSERT INTO card_reviews (card_id, rating, reviewed_at, next_due_at, interval_days, prev_interval_days) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(id, rating, reviewedAt, nextDue, intervalDays, history?.interval_days ?? null);
+  ).run(id, rating, reviewedAt.toISOString(), schedule.nextDueAt, schedule.intervalDays, history[0]?.intervalDays ?? null);
   return {
     rating,
-    intervalDays,
-    nextDueAt: nextDue,
-    reviewedAt,
+    intervalDays: schedule.intervalDays,
+    nextDueAt: schedule.nextDueAt,
+    reviewedAt: reviewedAt.toISOString(),
+    policy: policy.name,
     scheduleRule: intervals,
   };
 }

@@ -544,6 +544,26 @@ CREATE INDEX IF NOT EXISTS idx_questions_favorite ON questions(favorite);
 CREATE INDEX IF NOT EXISTS idx_cards_favorite ON cards(favorite);
 `,
   },
+  {
+    version: 9,
+    name: 'card-review-seen',
+    sql: `
+CREATE TABLE card_reviews_v9 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  rating TEXT NOT NULL CHECK(rating IN ('again','hard','good','seen')),
+  reviewed_at TEXT NOT NULL,
+  next_due_at TEXT NOT NULL,
+  interval_days REAL NOT NULL,
+  prev_interval_days REAL
+);
+INSERT INTO card_reviews_v9 (id, card_id, rating, reviewed_at, next_due_at, interval_days, prev_interval_days)
+  SELECT id, card_id, rating, reviewed_at, next_due_at, interval_days, prev_interval_days FROM card_reviews;
+DROP TABLE card_reviews;
+ALTER TABLE card_reviews_v9 RENAME TO card_reviews;
+CREATE INDEX IF NOT EXISTS idx_reviews_card ON card_reviews(card_id);
+`,
+  },
 ];
 
 export const LATEST_VERSION = migrations.reduce((max, m) => Math.max(max, m.version), 0);

@@ -11,7 +11,7 @@ export interface AppSettings {
   readingLetterSpacing: number;
   timerMinutes: number;
   autoPauseOnHidden: boolean;
-  reviewIntervals: { again: number; hard: number; good: number[] };
+  reviewIntervals: { again: number; hard: number; good: number[]; seen: number };
   showDemoNotice: boolean;
   /** 答题、交卷提示音 */
   soundEnabled: boolean;
@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   readingLetterSpacing: 0,
   timerMinutes: 40,
   autoPauseOnHidden: true,
-  reviewIntervals: { again: 1, hard: 3, good: [1, 3, 7, 15, 30, 60, 90] },
+  reviewIntervals: { again: 1, hard: 3, good: [1, 3, 7, 15, 30, 60, 90], seen: 1 },
   showDemoNotice: true,
   soundEnabled: true,
   headerMode: 'date',
@@ -99,6 +99,7 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
   if (
     !Number.isFinite(Number(next.reviewIntervals.again)) ||
     !Number.isFinite(Number(next.reviewIntervals.hard)) ||
+    !Number.isFinite(Number(next.reviewIntervals.seen)) ||
     !Array.isArray(next.reviewIntervals.good) ||
     next.reviewIntervals.good.some((n) => !Number.isFinite(Number(n)) || Number(n) <= 0)
   ) {
@@ -110,6 +111,7 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
   next.timerMinutes = Math.round(minutes);
   next.reviewIntervals.again = Number(next.reviewIntervals.again);
   next.reviewIntervals.hard = Number(next.reviewIntervals.hard);
+  next.reviewIntervals.seen = Number(next.reviewIntervals.seen);
   next.reviewIntervals.good = next.reviewIntervals.good.map(Number);
   if (next.headerMode !== 'date' && next.headerMode !== 'countdown' && next.headerMode !== 'custom') {
     throw badRequest('顶部标题模式无效');
