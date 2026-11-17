@@ -166,7 +166,7 @@ export default function ResultPage() {
               onClick={() => setHistoryQuestion(current.questionId)}
               className="ml-auto inline-flex items-center gap-1 transition-colors hover:text-foreground"
             >
-              <History className="size-3.5" strokeWidth={1.8} /> 历次
+              <History className="size-3.5" strokeWidth={1.8} /> 历史
             </button>
           </div>
 

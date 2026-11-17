@@ -640,7 +640,7 @@ export default function QuestionPage() {
 
         <section className="app-card">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-label font-medium text-foreground">历次作答</span>
+            <span className="text-label font-medium text-foreground">历史作答</span>
             <span className="text-meta tabular-nums text-muted-foreground">{history.attempts.length} 次</span>
           </div>
           {history.attempts.length === 0 ? (
