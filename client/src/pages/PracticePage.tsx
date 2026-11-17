@@ -580,6 +580,7 @@ export default function PracticePage() {
     if (!perQuestion) flushScheduledSave();
     if (isLast) {
       if (perQuestion) setConfirm({ kind: 'complete', unanswered: unansweredCount });
+      else setConfirm({ kind: 'submit_paper', unanswered: unansweredCount });
       return;
     }
     goTo(current.position + 1);
@@ -1054,7 +1055,7 @@ export default function PracticePage() {
                   onClick={() => void handleNext()}
                   className="btn-ink flex h-12 flex-[1.8] items-center justify-center rounded-lg text-body font-semibold transition-opacity disabled:opacity-40"
                 >
-                  {busy === 'question'
+                  {busy === 'question' || busy === 'paper'
                     ? '提交中…'
                     : session.feedback === 'per_question'
                       ? !current.submitted && answer.length > 0
@@ -1062,7 +1063,9 @@ export default function PracticePage() {
                         : current.submitted && current.position >= total
                           ? '完成练习'
                           : '下一题'
-                      : '下一题并保存'}
+                      : current.position >= total
+                        ? '提交'
+                        : '下一题并保存'}
                 </button>
               </div>
             </div>
@@ -1080,8 +1083,7 @@ export default function PracticePage() {
             feedback={session.feedback}
             onRequestSubmitPaper={() => {
               setCardOpen(false);
-              if (unansweredCount > 0) setConfirm({ kind: 'submit_paper', unanswered: unansweredCount });
-              else void doSubmitPaper(false);
+              setConfirm({ kind: 'submit_paper', unanswered: unansweredCount });
             }}
             onRequestComplete={() => {
               setCardOpen(false);
@@ -1095,13 +1097,17 @@ export default function PracticePage() {
             title="提交试卷"
             message={
               <div className="space-y-2">
-                <p>
-                  还有 <strong>{confirm?.unanswered ?? 0}</strong> 题未答，仍要提交？
-                </p>
+                {confirm?.unanswered ? (
+                  <p>
+                    还有 <strong>{confirm.unanswered}</strong> 题未答，仍要提交？
+                  </p>
+                ) : (
+                  <p>确认提交整份试卷？</p>
+                )}
                 <p className="text-meta text-muted-foreground">提交后锁定答案，并开放复盘与解析。</p>
               </div>
             }
-            confirmLabel="仍要提交"
+            confirmLabel={confirm?.unanswered ? '仍要提交' : '确认提交'}
             onCancel={() => setConfirm(null)}
             onConfirm={() => void doSubmitPaper(confirm?.unanswered ? true : false)}
             busy={busy === 'paper'}
