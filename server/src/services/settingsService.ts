@@ -69,7 +69,11 @@ export function getSettings(db: DB): AppSettings {
     try {
       const value = JSON.parse(raw);
       if (key in merged && value !== null && value !== undefined) {
-        (merged as unknown as Record<string, unknown>)[key] = value;
+        // 复习间隔是老数据也可能缺新字段（如 seen），合并默认值再落
+        (merged as unknown as Record<string, unknown>)[key] =
+          key === 'reviewIntervals' && typeof value === 'object'
+            ? { ...merged.reviewIntervals, ...(value as Partial<AppSettings['reviewIntervals']>) }
+            : value;
       }
     } catch {
       /* 忽略损坏的设置值 */
