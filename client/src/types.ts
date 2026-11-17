@@ -539,6 +539,7 @@ export interface MistakeItem {
   selfLevel: SelfLevel | null;
   note: string;
   archivedAt: string | null;
+  favorite: boolean;
   kpNames: string[];
   latest: {
     sessionId: number;
@@ -582,6 +583,7 @@ export interface QuestionHistory {
   note: string;
   archivedAt: string | null;
   selfLevel: SelfLevel | null;
+  favorite: boolean;
   knowledgePoints: { id: number; name: string; category: string }[];
 }
 
@@ -599,6 +601,7 @@ export interface QuestionAdmin {
   knowledgePoints: { id: number; name: string; category: string }[];
   paper: { id: number; fullName: string; collectionId: number; collectionName: string };
   cards: { id: number; type: CardType; title: string }[];
+  favorite: boolean;
 }
 
 export interface CompareItem {
@@ -628,6 +631,7 @@ export interface Card {
   sourceKind: string;
   sourceAnalysisVersion: number | null;
   edited: boolean;
+  favorite: boolean;
   studyRequirement: string | null;
   contentType: string | null;
   createdAt: string;

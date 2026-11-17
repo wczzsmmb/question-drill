@@ -16,6 +16,7 @@ export interface MistakeFilter {
   includeArchived?: boolean;
   sessionId?: number;
   search?: string;
+  favorite?: boolean;
   page?: number;
   pageSize?: number;
 }
@@ -72,6 +73,7 @@ function buildWhere(filter: MistakeFilter): { where: string; params: unknown[] }
     cond.push('agg.wrong_count >= ?');
     params.push(filter.minErrors);
   }
+  if (filter.favorite) cond.push('q.favorite = 1');
   if (filter.search?.trim()) {
     cond.push('(q.stem LIKE ? OR p.full_name LIKE ?)');
     const like = `%${filter.search.trim()}%`;
@@ -227,6 +229,7 @@ export function listQuestions(db: DB, filter: MistakeFilter & { wrongOnly?: bool
     const like = `%${filter.search.trim()}%`;
     params.push(like, like);
   }
+  if (filter.favorite) cond.push('q.favorite = 1');
   if (!filter.includeArchived) {
     cond.push('(ma.question_id IS NULL OR (glw.last_wrong_at IS NOT NULL AND glw.last_wrong_at > ma.archived_at))');
   }
@@ -251,7 +254,7 @@ export function listQuestions(db: DB, filter: MistakeFilter & { wrongOnly?: bool
   const rows = db
     .prepare(
       `${cte.sql}
-       SELECT q.id AS question_id, q.stem, q.image_url, q.number, q.type, q.score,
+       SELECT q.id AS question_id, q.stem, q.image_url, q.number, q.type, q.score, q.favorite,
          p.id AS paper_id, p.full_name AS paper_name, p.collection_id, c.name AS collection_name,
          COALESCE(agg.attempt_count, 0) AS attempt_count,
          COALESCE(agg.wrong_count, 0) AS wrong_count,
@@ -317,6 +320,7 @@ function enrichMistake(db: DB, r: Record<string, unknown>) {
     selfLevel: r.self_level ?? null,
     note: r.note ?? '',
     archivedAt: r.archived_at ?? null,
+    favorite: !!r.favorite,
     kpNames,
     latest: latest
       ? {
@@ -338,7 +342,7 @@ function enrichMistake(db: DB, r: Record<string, unknown>) {
 export function questionHistory(db: DB, questionId: number) {
   const question = db
     .prepare(
-      `SELECT q.id, q.stem, q.number, q.type, p.full_name AS paper_name, p.id AS paper_id
+      `SELECT q.id, q.stem, q.number, q.type, q.favorite, p.full_name AS paper_name, p.id AS paper_id
        FROM questions q JOIN papers p ON p.id=q.paper_id WHERE q.id = ?`,
     )
     .get(questionId) as Record<string, unknown> | undefined;
@@ -390,6 +394,7 @@ export function questionHistory(db: DB, questionId: number) {
   return {
     question: { ...question, options: options.map((o) => ({ ...o, is_correct: !!o.is_correct })) },
     selfLevel: (mark?.level ?? (attempts[0]?.self_level as string | null) ?? null) as SelfLevel | null,
+    favorite: !!question.favorite,
     attempts: attempts.map((a) => ({
       id: a.id,
       sessionId: a.sessionId,
@@ -451,6 +456,13 @@ export function saveQuestionSelfLevel(db: DB, questionId: number, level: SelfLev
      ON CONFLICT(question_id) DO UPDATE SET level=excluded.level, updated_at=excluded.updated_at`,
   ).run(questionId, level, nowIso());
   return { level };
+}
+
+export function saveQuestionFavorite(db: DB, questionId: number, favorite: boolean) {
+  const q = db.prepare('SELECT id FROM questions WHERE id = ?').get(questionId);
+  if (!q) throw notFound('题目不存在');
+  db.prepare('UPDATE questions SET favorite = ? WHERE id = ?').run(favorite ? 1 : 0, questionId);
+  return { favorite };
 }
 
 export function archiveMistake(db: DB, questionId: number, archived: boolean) {

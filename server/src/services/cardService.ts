@@ -43,6 +43,7 @@ export interface CardFilter {
   collectionId?: number;
   source?: 'wrong' | 'repeated' | 'lucky' | 'dontknow' | 'due' | 'unseen' | 'reviewed';
   search?: string;
+  favorite?: boolean;
   page?: number;
   pageSize?: number;
   /** recent：最近改动优先（列表页）；progress：最久没刷 / 没刷过的优先（背诵页轮转） */
@@ -114,6 +115,7 @@ function cardBase(db: DB, row: Record<string, unknown>) {
     sourceKind: row.source_kind,
     sourceAnalysisVersion: row.source_analysis_version,
     edited: !!row.edited,
+    favorite: !!row.favorite,
     studyRequirement: row.study_requirement,
     contentType: row.content_type,
     createdAt: row.created_at,
@@ -206,6 +208,7 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
     cond.push('(c.title LIKE ? OR c.front LIKE ? OR c.back LIKE ? OR c.cloze_text LIKE ?)');
     params.push(like, like, like, like);
   }
+  if (filter.favorite) cond.push('c.favorite = 1');
   return { sql: cond.length ? `WHERE ${cond.join(' AND ')}` : '', params };
 }
 
@@ -381,6 +384,12 @@ export function acknowledgeCardSource(db: DB, id: number) {
 export function deleteCard(db: DB, id: number): void {
   const info = db.prepare('DELETE FROM cards WHERE id = ?').run(id);
   if (info.changes === 0) throw notFound('背诵卡不存在');
+}
+
+export function setCardFavorite(db: DB, id: number, favorite: boolean) {
+  const info = db.prepare('UPDATE cards SET favorite = ? WHERE id = ?').run(favorite ? 1 : 0, id);
+  if (info.changes === 0) throw notFound('背诵卡不存在');
+  return { favorite };
 }
 
 export function reviewCard(db: DB, id: number, rating: CardRating) {

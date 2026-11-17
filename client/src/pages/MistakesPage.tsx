@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Check, ChevronRight, Search, SlidersHorizontal, TriangleAlert } from 'lucide-react';
+import { Check, ChevronRight, Search, SlidersHorizontal, Star, TriangleAlert } from 'lucide-react';
 import { api, qs } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
@@ -25,6 +25,7 @@ interface Filters {
   includeLucky: boolean;
   includeDontKnow: boolean;
   includeArchived: boolean;
+  favorite: boolean;
 }
 
 const EMPTY_FILTERS: Filters = {
@@ -38,6 +39,7 @@ const EMPTY_FILTERS: Filters = {
   includeLucky: false,
   includeDontKnow: false,
   includeArchived: false,
+  favorite: false,
 };
 
 interface UiState {
@@ -135,6 +137,7 @@ export default function MistakesPage() {
           questionType: filters.type,
           selfLevel: filters.selfLevel || undefined,
           includeArchived: filters.includeArchived,
+          favorite: filters.favorite || undefined,
           search: search || undefined,
           page,
           pageSize: 20,
@@ -184,6 +187,7 @@ export default function MistakesPage() {
     filters.includeLucky,
     filters.includeDontKnow,
     filters.includeArchived,
+    filters.favorite,
   ].filter(Boolean).length;
 
   function patchFilters(patch: Partial<Filters>) {
@@ -258,6 +262,9 @@ export default function MistakesPage() {
                   <p className="line-clamp-2 text-title font-semibold leading-6 text-foreground">{item.stem}</p>
                   <p className="mt-1 truncate text-meta tabular-nums text-muted-foreground">{metaLine.join(' ｜ ')}</p>
                 </div>
+                {item.favorite ? (
+                  <Star className="mt-1 size-3.5 shrink-0 fill-current text-foreground/70" strokeWidth={1.6} aria-label="已收藏" />
+                ) : null}
                 {selectMode ? (
                   <span
                     className={cn(
@@ -437,6 +444,9 @@ export default function MistakesPage() {
                 </button>
               ))}
             </div>
+          </FilterRow>
+          <FilterRow label="只看收藏">
+            <Switch checked={filters.favorite} onCheckedChange={(value) => patchFilters({ favorite: value })} aria-label="只看收藏" />
           </FilterRow>
           <FilterRow label="显示已归档">
             <Switch checked={filters.includeArchived} onCheckedChange={(value) => patchFilters({ includeArchived: value })} aria-label="显示已归档" />

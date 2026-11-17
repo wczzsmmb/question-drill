@@ -534,6 +534,16 @@ CREATE TABLE IF NOT EXISTS question_marks (
 );
 `,
   },
+  {
+    version: 8,
+    name: 'favorites',
+    sql: `
+ALTER TABLE questions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_questions_favorite ON questions(favorite);
+CREATE INDEX IF NOT EXISTS idx_cards_favorite ON cards(favorite);
+`,
+  },
 ];
 
 export const LATEST_VERSION = migrations.reduce((max, m) => Math.max(max, m.version), 0);

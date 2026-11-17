@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ChevronRight, Search } from 'lucide-react';
+import { ChevronRight, Search, Star } from 'lucide-react';
 import { api, qs } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
@@ -33,10 +33,20 @@ interface StoredFilters {
   kpId: string;
   search: string;
   page: number;
+  favorite: boolean;
 }
 
 function readFilters(): StoredFilters {
-  const fallback: StoredFilters = { source: 'all', type: 'all', collectionId: '', paperId: '', kpId: '', search: '', page: 1 };
+  const fallback: StoredFilters = {
+    source: 'all',
+    type: 'all',
+    collectionId: '',
+    paperId: '',
+    kpId: '',
+    search: '',
+    page: 1,
+    favorite: false,
+  };
   try {
     const raw = JSON.parse(window.localStorage.getItem(FILTER_KEY) ?? '{}') as Partial<StoredFilters>;
     return {
@@ -47,6 +57,7 @@ function readFilters(): StoredFilters {
       kpId: typeof raw.kpId === 'string' ? raw.kpId : fallback.kpId,
       search: typeof raw.search === 'string' ? raw.search : fallback.search,
       page: Number.isFinite(raw.page) && (raw.page as number) > 0 ? (raw.page as number) : 1,
+      favorite: !!raw.favorite,
     };
   } catch {
     return fallback;
@@ -98,6 +109,7 @@ export default function CardsPage() {
   const [collectionId, setCollectionId] = useState(stored.collectionId);
   const [paperId, setPaperId] = useState(stored.paperId);
   const [kpId, setKpId] = useState(stored.kpId);
+  const [favorite, setFavorite] = useState(stored.favorite);
   const [searchInput, setSearchInput] = useState(stored.search);
   const [search, setSearch] = useState(stored.search);
   const [studyOpen, setStudyOpen] = useState(false);
@@ -115,7 +127,7 @@ export default function CardsPage() {
   const [minutes, setMinutes] = useState(savedConfig.minutes);
   const navigate = useNavigate();
   const [page, setPage] = useState(stored.page);
-  const cacheKey = JSON.stringify({ source, type, collectionId, paperId, kpId, searchInput, page });
+  const cacheKey = JSON.stringify({ source, type, collectionId, paperId, kpId, searchInput, page, favorite });
   const initialCache = readCardCache(cacheKey);
   const [items, setItems] = useState<Card[]>(initialCache?.items ?? []);
   const [total, setTotal] = useState(initialCache?.total ?? 0);
@@ -136,7 +148,7 @@ export default function CardsPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
   // 只有筛选真的变了才回到第 1 页（首次挂载沿用存下来的页码）
-  const filterSig = `${source}|${type}|${requirement}|${collectionId}|${paperId}|${kpId}|${search}`;
+  const filterSig = `${source}|${type}|${requirement}|${collectionId}|${paperId}|${kpId}|${search}|${favorite}`;
   const lastSig = useRef(filterSig);
   useEffect(() => {
     if (lastSig.current === filterSig) return;
@@ -148,9 +160,9 @@ export default function CardsPage() {
   useEffect(() => {
     window.localStorage.setItem(
       FILTER_KEY,
-      JSON.stringify({ source, type, collectionId, paperId, kpId, search, page }),
+      JSON.stringify({ source, type, collectionId, paperId, kpId, search, page, favorite }),
     );
-  }, [source, type, collectionId, paperId, kpId, search, page]);
+  }, [source, type, collectionId, paperId, kpId, search, page, favorite]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -161,7 +173,7 @@ export default function CardsPage() {
 
   useEffect(() => {
     let alive = true;
-    const key = JSON.stringify({ source, type, collectionId, paperId, kpId, search, page });
+    const key = JSON.stringify({ source, type, collectionId, paperId, kpId, search, page, favorite });
     setLoading(true);
     setError(null);
     api
@@ -175,6 +187,7 @@ export default function CardsPage() {
           paperId: paperId || undefined,
           knowledgePointId: kpId || undefined,
           search: search || undefined,
+          favorite: favorite || undefined,
           order: 'progress' as const,
           page,
           pageSize: 20,
@@ -195,7 +208,7 @@ export default function CardsPage() {
     return () => {
       alive = false;
     };
-  }, [source, type, requirement, collectionId, paperId, kpId, search, page, refreshToken]);
+  }, [source, type, requirement, collectionId, paperId, kpId, search, page, favorite, refreshToken]);
 
   // 同一个筛选范围的复习进度：只在打开设置面板时拉
   useEffect(() => {
@@ -212,6 +225,7 @@ export default function CardsPage() {
           paperId: paperId || undefined,
           knowledgePointId: kpId || undefined,
           search: search || undefined,
+          favorite: favorite || undefined,
         })}`,
       )
       .then((result) => {
@@ -227,7 +241,17 @@ export default function CardsPage() {
     return () => {
       alive = false;
     };
-  }, [studyOpen, source, type, requirement, collectionId, paperId, kpId, search, refreshToken, progressToken]);
+  }, [studyOpen, source, type, requirement, collectionId, paperId, kpId, search, favorite, refreshToken, progressToken]);
+
+  async function toggleFavorite(card: Card) {
+    const next = !card.favorite;
+    setItems((prev) => prev.map((item) => (item.id === card.id ? { ...item, favorite: next } : item)));
+    try {
+      await api.put(`/cards/${card.id}/favorite`, { favorite: next });
+    } catch {
+      setItems((prev) => prev.map((item) => (item.id === card.id ? { ...item, favorite: !next } : item)));
+    }
+  }
 
   async function doReset() {
     setResetting(true);
@@ -241,6 +265,7 @@ export default function CardsPage() {
         knowledgePointId: kpId ? Number(kpId) : undefined,
         source: source === 'all' ? undefined : source,
         search: search || undefined,
+        favorite: favorite || undefined,
       });
       setResetCleared(result.cleared);
       setConfirmReset(false);
@@ -258,6 +283,7 @@ export default function CardsPage() {
     paperId: paperId || undefined,
     knowledgePointId: kpId || undefined,
     source: source === 'all' ? undefined : source,
+    favorite: favorite || undefined,
   });
   const suffix = query ? `&${query.slice(1)}` : '';
 
@@ -324,6 +350,19 @@ export default function CardsPage() {
             <option value="qa">问答卡</option>
             <option value="cloze">挖空卡</option>
           </Select>
+          <button
+            type="button"
+            aria-pressed={favorite}
+            onClick={() => setFavorite((value) => !value)}
+            className={cn(
+              'col-span-2 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border text-label transition-colors',
+              favorite
+                ? 'border-foreground bg-foreground font-semibold text-background'
+                : 'border-border text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Star className={cn('size-4', favorite && 'fill-current')} strokeWidth={1.8} /> 只看收藏
+          </button>
         </div>
 
       </div>
@@ -355,6 +394,18 @@ export default function CardsPage() {
                 <div className="mt-0.5 text-meta text-muted-foreground">解析已更新</div>
               ) : null}
             </Link>
+            <button
+              type="button"
+              aria-label={card.favorite ? '取消收藏' : '收藏这张卡'}
+              aria-pressed={card.favorite}
+              onClick={() => void toggleFavorite(card)}
+              className="shrink-0 rounded-md p-1 transition-colors active:scale-95"
+            >
+              <Star
+                className={cn('size-4', card.favorite ? 'fill-current text-foreground' : 'text-muted-foreground/50')}
+                strokeWidth={1.8}
+              />
+            </button>
             <Link
               to={`/study/${card.id}`}
               aria-label="背诵这张卡"

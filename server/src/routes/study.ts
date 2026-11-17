@@ -19,6 +19,7 @@ import {
   getCard,
   listCards,
   reviewCard,
+  setCardFavorite,
   updateCard,
   updateSuggestion,
 } from '../services/cardService.js';
@@ -65,6 +66,7 @@ const cardResetSchema = z.object({
   collectionId: z.number().nullish(),
   source: z.enum(['wrong', 'repeated', 'lucky', 'dontknow', 'due', 'unseen', 'reviewed']).nullish(),
   search: z.string().optional(),
+  favorite: z.boolean().nullish(),
 });
 
 export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
@@ -113,6 +115,7 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
       collectionId: num(q.collectionId),
       source: q.source as never,
       search: q.search,
+      favorite: q.favorite === undefined ? undefined : bool(q.favorite),
       page: num(q.page),
       pageSize: num(q.pageSize),
       order: q.order === 'progress' ? 'progress' : 'recent',
@@ -132,6 +135,7 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
       collectionId: num(q.collectionId),
       source: q.source as never,
       search: q.search,
+      favorite: q.favorite === undefined ? undefined : bool(q.favorite),
     });
   });
 
@@ -147,6 +151,7 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
       collectionId: body.collectionId ?? undefined,
       source: (body.source ?? undefined) as never,
       search: body.search,
+      favorite: body.favorite ?? undefined,
     });
   });
 
@@ -165,6 +170,12 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
     const id = requireNum((req.params as { id: string }).id, '卡片');
     const body = parse(cardSchema, req.body);
     return updateCard(db(), id, body);
+  });
+
+  app.put('/cards/:id/favorite', (req) => {
+    const id = requireNum((req.params as { id: string }).id, '卡片');
+    const body = parse(z.object({ favorite: z.boolean() }), req.body);
+    return setCardFavorite(db(), id, body.favorite);
   });
 
   app.delete('/cards/:id', (req) => {

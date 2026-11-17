@@ -34,7 +34,7 @@ import {
   updateAnnotation,
 } from '../services/annotationService.js';
 import { paperSessionOverview, listRecords } from '../services/recordService.js';
-import { listMistakes, listQuestions, getMistakeStats, questionHistory } from '../services/mistakeService.js';
+import { listMistakes, listQuestions, getMistakeStats, questionHistory, saveQuestionFavorite } from '../services/mistakeService.js';
 import { relatedCardsForQuestion } from '../services/cardService.js';
 import { bool, num, requireNum, type AppContext } from './context.js';
 
@@ -213,6 +213,7 @@ export function contentRoutes(app: FastifyInstance, ctx: AppContext) {
       includeArchived: bool(q.includeArchived),
       includeAll: bool(q.all),
       wrongOnly: q.wrongOnly === undefined ? undefined : bool(q.wrongOnly),
+      favorite: q.favorite === undefined ? undefined : bool(q.favorite),
       search: q.search,
       page: num(q.page),
       pageSize: num(q.pageSize),
@@ -229,6 +230,12 @@ export function contentRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = parse(questionSchema.partial(), req.body);
     const version = updateQuestion(db(), id, body);
     return { version, question: getQuestionAdmin(db(), id) };
+  });
+
+  app.put('/questions/:id/favorite', (req) => {
+    const id = requireNum((req.params as { id: string }).id, '题目');
+    const body = parse(z.object({ favorite: z.boolean() }), req.body);
+    return saveQuestionFavorite(db(), id, body.favorite);
   });
 
   app.delete('/questions/:id', (req) => {

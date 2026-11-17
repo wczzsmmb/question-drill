@@ -303,6 +303,7 @@ export function getQuestionAdmin(db: DB, id: number) {
     defaultAnalysis: q.default_analysis,
     defaultAnalysisVersion: q.default_analysis_version,
     tags: parseJson<string[]>(q.tags as string, []),
+    favorite: !!q.favorite,
     allow_option_shuffle: !!q.allow_option_shuffle,
     paper: {
       id: paper.id,

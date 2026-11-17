@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Check, ChevronLeft, Plus, X } from 'lucide-react';
+import { Check, ChevronLeft, Plus, Star, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
@@ -75,6 +75,7 @@ export default function QuestionPage() {
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [levelBusy, setLevelBusy] = useState(false);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [confirm, setConfirm] = useState<
     { kind: 'save' } | { kind: 'option'; index: number } | { kind: 'kp'; id: number; name: string } | null
   >(null);
@@ -132,6 +133,28 @@ export default function QuestionPage() {
   const linked = allKps.filter((point) => draft.kpIds.includes(point.id));
   const latest = history.attempts[0];
   const categories = Array.from(new Set(allKps.map((point) => point.category).filter(Boolean)));
+
+  async function toggleFavorite() {
+    if (!data || favoriteBusy) return;
+    const next = !admin.favorite;
+    setFavoriteBusy(true);
+    try {
+      await api.put(`/questions/${questionId}/favorite`, { favorite: next });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              admin: { ...prev.admin, favorite: next },
+              history: { ...prev.history, favorite: next },
+            }
+          : prev,
+      );
+    } catch (err) {
+      setMessage((err as Error).message);
+    } finally {
+      setFavoriteBusy(false);
+    }
+  }
 
   function patch(next: Partial<Draft>) {
     setDraft((prev) => (prev ? { ...prev, ...next } : prev));
@@ -322,6 +345,19 @@ export default function QuestionPage() {
             {latest ? ` · 最近 ${fmtDateTime(latest.answeredAt)}` : ' · 还没作答过'}
           </p>
         </div>
+        <button
+          type="button"
+          aria-label={admin.favorite ? '取消收藏' : '收藏这道题'}
+          aria-pressed={admin.favorite}
+          disabled={favoriteBusy}
+          onClick={() => void toggleFavorite()}
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground active:scale-95 disabled:opacity-50"
+        >
+          <Star
+            className={cn('size-5', admin.favorite ? 'fill-current text-foreground' : 'text-muted-foreground')}
+            strokeWidth={1.8}
+          />
+        </button>
         <Button
           size="sm"
           className="h-8 shrink-0 px-3 font-semibold"

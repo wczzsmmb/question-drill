@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Check, ChevronLeft, MoreVertical } from 'lucide-react';
+import { Check, ChevronLeft, MoreVertical, Star } from 'lucide-react';
 import { api, qs } from '../api/client';
 import { Button } from '../components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
@@ -67,6 +67,7 @@ export default function StudyPage() {
       paperId: searchParams.get('paperId') ?? undefined,
       knowledgePointId: searchParams.get('knowledgePointId') ?? undefined,
       source: scope === 'due' ? 'due' : searchParams.get('source') ?? undefined,
+      favorite: searchParams.get('favorite') ?? undefined,
     }),
     [searchParams, scope],
   );
@@ -229,6 +230,23 @@ export default function StudyPage() {
   function prev() {
     if (index === 0) return;
     setIndex((value) => value - 1);
+  }
+
+  async function toggleFavorite() {
+    if (!card) return;
+    const cardId = card.id;
+    const next = !card.favorite;
+    const apply = (value: boolean) => {
+      const items = deckRef.current.map((item) => (item.id === cardId ? { ...item, favorite: value } : item));
+      deckRef.current = items;
+      setDeck(items);
+    };
+    apply(next);
+    try {
+      await api.put(`/cards/${cardId}/favorite`, { favorite: next });
+    } catch {
+      apply(!next);
+    }
   }
 
   async function restart() {
@@ -554,8 +572,20 @@ export default function StudyPage() {
             )}
           </div>
         </div>
-        <div className="flex shrink-0 items-center justify-center px-4 py-2">
+        <div className="flex shrink-0 items-center justify-center gap-1.5 px-4 py-2">
           <span className="truncate text-meta text-muted-foreground">{source || CARD_TYPE_LABELS[card.type]}</span>
+          <button
+            type="button"
+            aria-label={card.favorite ? '取消收藏' : '收藏这个知识点'}
+            aria-pressed={card.favorite}
+            onClick={() => void toggleFavorite()}
+            className="-my-1 shrink-0 rounded-md p-1 transition-colors active:scale-95"
+          >
+            <Star
+              className={cn('size-4', card.favorite ? 'fill-current text-foreground' : 'text-muted-foreground/50')}
+              strokeWidth={1.8}
+            />
+          </button>
         </div>
       </div>
 
