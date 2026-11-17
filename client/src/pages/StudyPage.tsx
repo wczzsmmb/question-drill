@@ -462,12 +462,12 @@ export default function StudyPage() {
     setRevealed((value) => !value);
   };
 
-  // 正面：标题在上，正文在下；正文靠左，整块在卡片里垂直居中
+  // 正面：标题在上（靠左、独立），正文在下；正文视觉居中，整块在卡片里垂直居中
   const frontTitle = card.type === 'qa' && card.front ? card.title : '';
   const frontFace = (
-    <div className="flex w-full flex-col gap-2 text-left">
-      {frontTitle ? <p className="text-meta text-muted-foreground">{richText(frontTitle)}</p> : null}
-      <h2 className="reading reading-strong whitespace-pre-wrap text-left text-foreground">
+    <div className="flex w-full flex-col gap-2">
+      {frontTitle ? <p className="text-left text-meta text-muted-foreground">{richText(frontTitle)}</p> : null}
+      <h2 className="reading reading-strong whitespace-pre-wrap text-center text-foreground">
         {richText(question)}
         {card.type === 'trap' && card.trap ? <span>“{richText(card.trap.statement)}”</span> : null}
       </h2>
@@ -491,21 +491,21 @@ export default function StudyPage() {
       ) : null}
       {card.type === 'qa' && answerRest ? (
         <>
-          <p className="reading reading-strong w-full whitespace-pre-wrap text-left text-[calc(var(--reading-size)+1px)] text-foreground">
+          <p className="reading reading-strong w-full whitespace-pre-wrap text-center text-[calc(var(--reading-size)+1px)] text-foreground">
             {richText(answerLead)}
           </p>
-          <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerRest)}</p>
+          <p className="reading w-full whitespace-pre-wrap text-center text-foreground">{richText(answerRest)}</p>
         </>
       ) : null}
       {card.type === 'qa' && !answerRest ? (
-        <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerLead)}</p>
+        <p className="reading w-full whitespace-pre-wrap text-center text-foreground">{richText(answerLead)}</p>
       ) : null}
       {card.type === 'compare' ? (
         <div className="w-full divide-y divide-border">
           {card.compare.map((item, i) => (
             <div key={i} className="py-3 first:pt-0 last:pb-0">
               <div className="reading reading-strong text-center text-foreground">{richText(item.label)}</div>
-              <p className="reading-sm mt-1 whitespace-pre-wrap text-left text-foreground">{richText(item.content)}</p>
+              <p className="reading-sm mt-1 whitespace-pre-wrap text-center text-foreground">{richText(item.content)}</p>
             </div>
           ))}
         </div>
@@ -513,9 +513,9 @@ export default function StudyPage() {
       {card.type === 'trap' && card.trap ? (
         <div className="flex w-full flex-col gap-2">
           <p className="reading reading-strong text-center text-foreground">{richText(card.trap.verdict)}</p>
-          <p className="reading-sm whitespace-pre-wrap text-left text-foreground">{richText(card.trap.explanation)}</p>
+          <p className="reading-sm whitespace-pre-wrap text-center text-foreground">{richText(card.trap.explanation)}</p>
           {card.trap.correction ? (
-            <p className="text-left text-label leading-6 text-muted-foreground">{richText(card.trap.correction)}</p>
+            <p className="text-center text-label leading-6 text-muted-foreground">{richText(card.trap.correction)}</p>
           ) : null}
         </div>
       ) : null}
@@ -556,9 +556,9 @@ export default function StudyPage() {
             >
               <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                 {isCloze ? (
-                  <div className="flex w-full flex-col gap-2 text-left">
-                    {card.title ? <p className="text-meta text-muted-foreground">{richText(card.title)}</p> : null}
-                    <p className="reading whitespace-pre-wrap text-left text-foreground">
+                  <div className="flex w-full flex-col gap-2">
+                    {card.title ? <p className="text-left text-meta text-muted-foreground">{richText(card.title)}</p> : null}
+                    <p className="reading whitespace-pre-wrap text-center text-foreground">
                       {cloze.map((segment, i) =>
                         segment.hidden ? (
                           revealed ? (
