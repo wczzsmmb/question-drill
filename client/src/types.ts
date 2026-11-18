@@ -363,6 +363,7 @@ export interface PracticeQuestion {
   selfLevel: SelfLevel | null;
   selfHistory: SelfHistoryItem[];
   canAssess: boolean;
+  favorite: boolean;
   reveal?: boolean;
   result?: 'correct' | 'wrong' | 'unanswered' | null;
   correctOptionIds?: number[];
@@ -452,6 +453,13 @@ export interface AdminQuestion {
   units: KnowledgeUnit[];
   corrections: ContentRevision[];
   issues: QualityIssue[];
+}
+
+/** 收藏以「题–知识点」连通块为单位，服务端返回受影响的全集 */
+export interface FavoriteResult {
+  favorite: boolean;
+  questions: number[];
+  cards: number[];
 }
 
 export interface PracticeView {

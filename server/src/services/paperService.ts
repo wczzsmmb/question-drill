@@ -74,6 +74,19 @@ export function deleteCollection(db: DB, id: number): void {
   if (info.changes === 0) throw notFound('题集不存在');
 }
 
+/**
+ * 卷名统一成「第一套·肖秀荣 2027 八套卷」：套号在前，题集名当大标题。
+ * 存的是导入数据里的旧格式，展示一律走这里，避免各处各写一遍。
+ */
+export function paperLabel(name: unknown, collectionName: unknown): string {
+  const set = String(name ?? '').trim();
+  const collection = String(collectionName ?? '').trim();
+  if (!set) return collection;
+  if (!collection) return set;
+  if (set === collection) return set;
+  return `${set}·${collection}`;
+}
+
 export interface PaperListRow {
   id: number;
   collection_id: number;
@@ -93,8 +106,16 @@ export interface PaperListRow {
 export function listPapers(db: DB, collectionId?: number): PaperListRow[] {
   const rows = (
     collectionId
-      ? db.prepare('SELECT * FROM papers WHERE collection_id = ? ORDER BY sequence, id').all(collectionId)
-      : db.prepare('SELECT * FROM papers ORDER BY collection_id, sequence, id').all()
+      ? db
+          .prepare(
+            'SELECT p.*, c.name AS collection_name FROM papers p LEFT JOIN collections c ON c.id = p.collection_id WHERE p.collection_id = ? ORDER BY p.sequence, p.id',
+          )
+          .all(collectionId)
+      : db
+          .prepare(
+            'SELECT p.*, c.name AS collection_name FROM papers p LEFT JOIN collections c ON c.id = p.collection_id ORDER BY p.collection_id, p.sequence, p.id',
+          )
+          .all()
   ) as Record<string, unknown>[];
   return rows.map((p) => {
     const stats = db
@@ -108,6 +129,7 @@ export function listPapers(db: DB, collectionId?: number): PaperListRow[] {
       .get(p.id) as { question_count: number; single_count: number; multi_count: number; max_score: number };
     return {
       ...p,
+      full_name: paperLabel(p.name, p.collection_name),
       is_demo: !!(p as { is_demo: number }).is_demo,
       ...stats,
       single_count: stats.single_count ?? 0,
@@ -137,6 +159,7 @@ export function getPaper(db: DB, id: number): PaperFullRow {
   if (!paper) throw notFound('试卷不存在');
   return {
     ...paper,
+    full_name: paperLabel(paper.name, paper.collection_name),
     is_demo: !!paper.is_demo,
     collection_is_demo: !!paper.collection_is_demo,
   } as PaperFullRow;
@@ -162,7 +185,7 @@ export function createPaper(db: DB, input: PaperInput) {
       input.collectionId,
       input.year,
       input.name.trim(),
-      input.fullName?.trim() || `${baseName}${input.name.trim()}`,
+      paperLabel(input.name.trim(), baseName),
       input.sequence ?? number.n,
       input.defaultDurationMinutes ?? 40,
       (input.isDemo ?? collection.is_demo) ? 1 : 0,

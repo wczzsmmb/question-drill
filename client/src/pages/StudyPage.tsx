@@ -10,7 +10,7 @@ import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/S
 import { cn } from '../lib/cn';
 import { clozeSegments } from '../lib/cards';
 import { richText } from '../components/RichText';
-import { CARD_TYPE_LABELS, type Card, type CardRating } from '../types';
+import { CARD_TYPE_LABELS, type Card, type CardRating, type FavoriteResult } from '../types';
 
 const RATINGS: { value: CardRating; label: string }[] = [
   { value: 'again', label: '不会' },
@@ -22,8 +22,13 @@ const RATINGS: { value: CardRating; label: string }[] = [
 function sourceLabel(question: { paperName: string; number: number }): string {
   const name = question.paperName ?? '';
   const set = /(?:八|8)\s*套卷/.test(name) ? '肖八' : /(?:四|4)\s*套卷/.test(name) ? '肖四' : '';
-  const part = name.replace(/^.*?(?:八|8|四|4)\s*套卷\s*[·・]?\s*/, '');
-  return [set, part || '套卷', `第 ${question.number} 题`].filter(Boolean).join(' · ');
+  // 卷名是「第一套·肖秀荣 2027 八套卷」，套号在前；取第一段短的当作套号
+  const parts = name
+    .split(/[·・]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const setPart = parts.find((part) => part.length <= 6 && /套|全部/.test(part)) ?? parts[0] ?? '';
+  return [set, setPart || '套卷', `第 ${question.number} 题`].filter(Boolean).join(' · ');
 }
 
 /** 答案首句作高亮句，其余为正文 */
@@ -262,7 +267,16 @@ export default function StudyPage() {
     };
     apply(next);
     try {
-      await api.put(`/cards/${cardId}/favorite`, { favorite: next });
+      const result = await api.put<FavoriteResult>(`/cards/${cardId}/favorite`, { favorite: next });
+      // 连带收藏：同一题的其它知识点也会跟着变
+      const affected = new Set(result.cards);
+      if (affected.size > 1) {
+        const items = deckRef.current.map((item) =>
+          affected.has(item.id) ? { ...item, favorite: result.favorite } : item,
+        );
+        deckRef.current = items;
+        setDeck(items);
+      }
     } catch {
       apply(!next);
     }
@@ -462,20 +476,18 @@ export default function StudyPage() {
     setRevealed((value) => !value);
   };
 
-  // 正面：标题在上（靠左、独立），正文在下；正文视觉居中，整块在卡片里垂直居中
-  const frontTitle = card.type === 'qa' && card.front ? card.title : '';
+  // 正面（未翻）：只有题目，居中；不再重复显示自动生成的标题（挖空卡的标题就是正文前缀）
   const frontFace = (
-    <div className="flex w-full flex-col gap-2">
-      {frontTitle ? <p className="text-left text-meta text-muted-foreground">{richText(frontTitle)}</p> : null}
-      <h2 className="reading reading-strong whitespace-pre-wrap text-center text-foreground">
+    <div className="flex w-full flex-col items-center">
+      <div className="reading reading-strong w-full whitespace-pre-wrap text-center text-foreground">
         {richText(question)}
         {card.type === 'trap' && card.trap ? <span>“{richText(card.trap.statement)}”</span> : null}
-      </h2>
+      </div>
     </div>
   );
 
-  // 背面顶部保留题干：题目居中，答案靠左
-  const backTitle =
+  // 背面（翻后）：题目在上、内容在下，整体靠左，中间一条横线分隔
+  const backStem =
     card.type === 'cloze'
       ? ''
       : card.type === 'trap' && card.trap?.statement
@@ -483,39 +495,39 @@ export default function StudyPage() {
         : question;
 
   const backFace = (
-    <div className="flex w-full flex-col items-center gap-3">
-      {backTitle ? (
-        <p className="reading-sm w-full whitespace-pre-wrap border-b border-border pb-2.5 text-left text-muted-foreground">
-          {richText(backTitle)}
+    <div className="flex w-full flex-col gap-3 text-left">
+      {backStem ? (
+        <p className="reading-sm w-full whitespace-pre-wrap border-b border-border pb-2.5 text-left font-medium text-foreground">
+          {richText(backStem)}
         </p>
       ) : null}
       {card.type === 'qa' && answerRest ? (
         <>
-          <p className="reading reading-strong w-full whitespace-pre-wrap text-center text-[calc(var(--reading-size)+1px)] text-foreground">
+          <p className="reading reading-strong w-full whitespace-pre-wrap text-left text-[calc(var(--reading-size)+1px)] text-foreground">
             {richText(answerLead)}
           </p>
-          <p className="reading w-full whitespace-pre-wrap text-center text-foreground">{richText(answerRest)}</p>
+          <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerRest)}</p>
         </>
       ) : null}
       {card.type === 'qa' && !answerRest ? (
-        <p className="reading w-full whitespace-pre-wrap text-center text-foreground">{richText(answerLead)}</p>
+        <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerLead)}</p>
       ) : null}
       {card.type === 'compare' ? (
         <div className="w-full divide-y divide-border">
           {card.compare.map((item, i) => (
-            <div key={i} className="py-3 first:pt-0 last:pb-0">
-              <div className="reading reading-strong text-center text-foreground">{richText(item.label)}</div>
-              <p className="reading-sm mt-1 whitespace-pre-wrap text-center text-foreground">{richText(item.content)}</p>
+            <div key={i} className="py-3 text-left first:pt-0 last:pb-0">
+              <div className="reading reading-strong text-left text-foreground">{richText(item.label)}</div>
+              <p className="reading-sm mt-1 whitespace-pre-wrap text-left text-foreground">{richText(item.content)}</p>
             </div>
           ))}
         </div>
       ) : null}
       {card.type === 'trap' && card.trap ? (
-        <div className="flex w-full flex-col gap-2">
-          <p className="reading reading-strong text-center text-foreground">{richText(card.trap.verdict)}</p>
-          <p className="reading-sm whitespace-pre-wrap text-center text-foreground">{richText(card.trap.explanation)}</p>
+        <div className="flex w-full flex-col gap-2 text-left">
+          <p className="reading reading-strong text-left text-foreground">{richText(card.trap.verdict)}</p>
+          <p className="reading-sm whitespace-pre-wrap text-left text-foreground">{richText(card.trap.explanation)}</p>
           {card.trap.correction ? (
-            <p className="text-center text-label leading-6 text-muted-foreground">{richText(card.trap.correction)}</p>
+            <p className="text-left text-label leading-6 text-muted-foreground">{richText(card.trap.correction)}</p>
           ) : null}
         </div>
       ) : null}
@@ -547,37 +559,35 @@ export default function StudyPage() {
               flippable && revealed && !isCloze && '[transform:rotateY(180deg)]',
             )}
           >
-            {/* 正面 */}
+            {/* 正面：没翻之前题目居中，翻过就整块靠左 */}
             <span
               className={cn(
-                'absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden]',
+                'absolute inset-0 flex flex-col rounded-2xl bg-card p-6 [backface-visibility:hidden]',
+                revealed || !flippable ? 'justify-start' : 'justify-center',
                 isCloze && '[backface-visibility:visible]',
               )}
             >
               <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                 {isCloze ? (
-                  <div className="flex w-full flex-col gap-2">
-                    {card.title ? <p className="text-left text-meta text-muted-foreground">{richText(card.title)}</p> : null}
-                    <p className="reading whitespace-pre-wrap text-center text-foreground">
-                      {cloze.map((segment, i) =>
-                        segment.hidden ? (
-                          revealed ? (
-                            <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
-                              {segment.text}
-                            </mark>
-                          ) : (
-                            <span
-                              key={i}
-                              aria-hidden
-                              className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
-                            />
-                          )
+                  <p className={cn('reading whitespace-pre-wrap text-foreground', revealed || !flippable ? 'text-left' : 'text-center')}>
+                    {cloze.map((segment, i) =>
+                      segment.hidden ? (
+                        revealed ? (
+                          <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
+                            {segment.text}
+                          </mark>
                         ) : (
-                          <span key={i}>{segment.text}</span>
-                        ),
+                          <span
+                            key={i}
+                            aria-hidden
+                            className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
+                          />
+                        )
+                      ) : (
+                        <span key={i}>{segment.text}</span>
+                      ),
                     )}
-                    </p>
-                  </div>
+                  </p>
                 ) : flippable ? (
                   <div className="w-full">{frontFace}</div>
                 ) : (
@@ -586,9 +596,9 @@ export default function StudyPage() {
               </OverlayScroll>
             </span>
 
-            {/* 背面 */}
+            {/* 背面：题目在上、内容在下，全部靠左 */}
             {isCloze || !flippable ? null : (
-              <span className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
+              <span className="absolute inset-0 flex flex-col justify-start rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
                 <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
                   <div className="w-full">{backFace}</div>
                 </OverlayScroll>

@@ -382,6 +382,9 @@ function buildQuestionView(
         .all(pq.id) as { level: string | null; created_at: string }[])
     : [];
   const currentSelf = selfRows.length ? selfRows[selfRows.length - 1].level : null;
+  const favoriteRow = db.prepare('SELECT favorite FROM questions WHERE id = ?').get(pq.question_id) as
+    | { favorite: number }
+    | undefined;
 
   const base: Record<string, unknown> = {
     id: pq.id,
@@ -408,6 +411,7 @@ function buildQuestionView(
     selfLevel: reveal ? currentSelf : null,
     selfHistory: reveal ? selfRows.map((r) => ({ level: r.level, at: r.created_at })) : [],
     canAssess: reveal,
+    favorite: !!favoriteRow?.favorite,
   };
 
   if (!reveal) return base;

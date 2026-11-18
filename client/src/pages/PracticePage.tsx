@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, LockKeyhole, MoreVertical, Pause, Play, Flag, LogOut } from 'lucide-react';
+import { ChevronLeft, LockKeyhole, MoreVertical, Pause, Play, Flag, LogOut, Star } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { AnswerCard } from '../components/AnswerCard';
@@ -18,7 +18,7 @@ import { arraysEqual, beaconPost } from '../lib/net';
 import { clearSessionPending, pendingDrafts, queueDraft, removePending } from '../lib/pending';
 import { confirmToneSuppressed, doneToneSuppressed } from '../lib/sfx';
 import { cn } from '../lib/cn';
-import { SELF_LEVEL_LABELS, type Card, type PracticeQuestion, type PracticeView, type SelfLevel, type TimerState } from '../types';
+import { SELF_LEVEL_LABELS, type Card, type FavoriteResult, type PracticeQuestion, type PracticeView, type SelfLevel, type TimerState } from '../types';
 import { fmtDuration } from '../lib/format';
 
 type DraftStatus = 'editing' | 'saving' | 'saved' | 'queued' | 'conflict';
@@ -66,6 +66,7 @@ export default function PracticePage() {
   const [confirm, setConfirm] = useState<{ kind: ConfirmKind; unanswered: number } | null>(null);
   const [busy, setBusy] = useState<'question' | 'paper' | 'complete' | 'abandon' | null>(null);
   const [selfBusy, setSelfBusy] = useState(false);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [initialized, setInitialized] = useState(false);
   const stemScrollRef = useRef<HTMLDivElement | null>(null);
@@ -635,6 +636,35 @@ export default function PracticePage() {
     [sessionId, setData, show],
   );
 
+  // 收藏：练习和复盘时都能直接标，先改本地再回写，失败回滚；连带的知识点由服务端一并处理
+  const toggleFavorite = useCallback(async () => {
+    const question = currentQuestionRef.current;
+    if (!question || favoriteBusy) return;
+    const next = !question.favorite;
+    const patch = (value: boolean, ids: Set<number>) => {
+      const view = dataRef.current;
+      if (!view) return;
+      const updated: PracticeView = {
+        ...view,
+        questions: view.questions.map((item) => (ids.has(item.questionId) ? { ...item, favorite: value } : item)),
+      };
+      dataRef.current = updated;
+      setData(updated);
+    };
+    const seed = new Set([question.questionId]);
+    setFavoriteBusy(true);
+    patch(next, seed);
+    try {
+      const result = await api.put<FavoriteResult>(`/questions/${question.questionId}/favorite`, { favorite: next });
+      patch(result.favorite, new Set(result.questions));
+    } catch (err) {
+      patch(!next, seed);
+      show((err as Error).message, 'error');
+    } finally {
+      setFavoriteBusy(false);
+    }
+  }, [favoriteBusy, setData, show]);
+
   const elapsed = timer ? timer.elapsedMs + (timer.running ? Math.max(0, clock - timer.syncedAt) : 0) : 0;
   const paused = initialized && data?.session.status === 'in_progress' && timer !== null && !timer.running;
   if (loading) {
@@ -745,6 +775,22 @@ export default function PracticePage() {
                     <Pause className="size-4" />
                   </Button>
                 ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={current.favorite ? '取消收藏' : '收藏这道题'}
+                  aria-pressed={current.favorite}
+                  title={current.favorite ? '取消收藏' : '收藏这道题'}
+                  onClick={() => void toggleFavorite()}
+                  disabled={favoriteBusy}
+                  className="size-8"
+                >
+                  <Star
+                    className={cn('size-4', current.favorite ? 'fill-current text-foreground' : 'text-muted-foreground')}
+                    strokeWidth={1.8}
+                  />
+                </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon-sm" aria-label="更多操作" className="shrink-0">

@@ -378,11 +378,6 @@ export function deleteCard(db: DB, id: number): void {
   if (info.changes === 0) throw notFound('背诵卡不存在');
 }
 
-export function setCardFavorite(db: DB, id: number, favorite: boolean) {
-  const info = db.prepare('UPDATE cards SET favorite = ? WHERE id = ?').run(favorite ? 1 : 0, id);
-  if (info.changes === 0) throw notFound('背诵卡不存在');
-  return { favorite };
-}
 
 /**
  * 记录一次复习。rating 传 'seen' 表示"只是翻到下一张、没点评级"，
@@ -593,6 +588,6 @@ export function relatedCardsForQuestion(db: DB, questionId: number) {
       `SELECT c.* FROM cards c WHERE c.source_question_id=? OR c.id IN (SELECT card_id FROM card_questions WHERE question_id=?)
        ORDER BY c.id`,
     )
-    .all(questionId) as Record<string, unknown>[];
+    .all(questionId, questionId) as Record<string, unknown>[];
   return rows.map((r) => cardBase(db, r));
 }

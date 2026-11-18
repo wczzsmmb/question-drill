@@ -34,7 +34,8 @@ import {
   updateAnnotation,
 } from '../services/annotationService.js';
 import { paperSessionOverview, listRecords } from '../services/recordService.js';
-import { listMistakes, listQuestions, getMistakeStats, questionHistory, saveQuestionFavorite } from '../services/mistakeService.js';
+import { listMistakes, listQuestions, getMistakeStats, questionHistory } from '../services/mistakeService.js';
+import { setQuestionFavorite } from '../services/favoriteService.js';
 import { relatedCardsForQuestion } from '../services/cardService.js';
 import { bool, num, requireNum, type AppContext } from './context.js';
 
@@ -235,7 +236,7 @@ export function contentRoutes(app: FastifyInstance, ctx: AppContext) {
   app.put('/questions/:id/favorite', (req) => {
     const id = requireNum((req.params as { id: string }).id, '题目');
     const body = parse(z.object({ favorite: z.boolean() }), req.body);
-    return saveQuestionFavorite(db(), id, body.favorite);
+    return setQuestionFavorite(db(), id, body.favorite);
   });
 
   app.delete('/questions/:id', (req) => {

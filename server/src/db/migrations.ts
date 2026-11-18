@@ -564,6 +564,36 @@ ALTER TABLE card_reviews_v9 RENAME TO card_reviews;
 CREATE INDEX IF NOT EXISTS idx_reviews_card ON card_reviews(card_id);
 `,
   },
+  {
+    version: 10,
+    name: 'paper-label-set-first',
+    sql: `
+-- 卷名改成「第一套·肖秀荣 2027 八套卷」：套号在前，题集名当大标题
+UPDATE practice_sessions
+SET title = (
+    SELECT p.name || '·' || c.name
+    FROM papers p JOIN collections c ON c.id = p.collection_id
+    WHERE p.id = practice_sessions.paper_id
+  ) || CASE
+    WHEN title LIKE '%· 专项练习' THEN ' · 专项练习'
+    WHEN title LIKE '%· 错题练习' THEN ' · 错题练习'
+    WHEN title LIKE '%· 本次错题' THEN ' · 本次错题'
+    ELSE ''
+  END
+WHERE paper_id IS NOT NULL
+  AND EXISTS (SELECT 1 FROM papers p WHERE p.id = practice_sessions.paper_id);
+`,
+  },
+  {
+    version: 11,
+    name: 'paper-full-name-order',
+    sql: `
+-- 卷名存盘也改成「第一套·肖秀荣 2027 八套卷」，所有直接查 full_name 的地方（题目页、错题页）跟着变
+UPDATE papers
+SET full_name = name || '·' || COALESCE((SELECT c.name FROM collections c WHERE c.id = papers.collection_id), '')
+WHERE name IS NOT NULL AND name <> '';
+`,
+  },
 ];
 
 export const LATEST_VERSION = migrations.reduce((max, m) => Math.max(max, m.version), 0);

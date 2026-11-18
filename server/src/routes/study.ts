@@ -19,10 +19,10 @@ import {
   getCard,
   listCards,
   reviewCard,
-  setCardFavorite,
   updateCard,
   updateSuggestion,
 } from '../services/cardService.js';
+import { setCardFavorite } from '../services/favoriteService.js';
 import { bool, num, requireNum, type AppContext } from './context.js';
 
 function parse<T extends z.ZodTypeAny>(schema: T, data: unknown): z.infer<T> {

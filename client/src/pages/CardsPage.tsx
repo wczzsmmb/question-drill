@@ -17,6 +17,7 @@ import {
   type Card,
   type CardProgress,
   type CollectionSummary,
+  type FavoriteResult,
   type KnowledgePoint,
   type PaperSummary,
 } from '../types';
@@ -269,11 +270,15 @@ export default function CardsPage() {
   /** 背诵真正用的范围：配置里开了"继承筛选"才带列表筛选，否则全库抽卡 */
   const studyScope: StudyScope = inheritFilters ? filterScope : { excludeTypes: 'compare,trap' };
 
+  // 收藏是连带的（题 ↔ 知识点），成功后整页重拉，避免别的卡片/筛选项状态不对
   async function toggleFavorite(card: Card) {
     const next = !card.favorite;
     setItems((prev) => prev.map((item) => (item.id === card.id ? { ...item, favorite: next } : item)));
     try {
-      await api.put(`/cards/${card.id}/favorite`, { favorite: next });
+      const result = await api.put<FavoriteResult>(`/cards/${card.id}/favorite`, { favorite: next });
+      const affected = new Set(result.cards);
+      setItems((prev) => prev.map((item) => (affected.has(item.id) ? { ...item, favorite: result.favorite } : item)));
+      setRefreshToken((value) => value + 1);
     } catch {
       setItems((prev) => prev.map((item) => (item.id === card.id ? { ...item, favorite: !next } : item)));
     }

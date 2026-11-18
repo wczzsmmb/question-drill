@@ -458,13 +458,6 @@ export function saveQuestionSelfLevel(db: DB, questionId: number, level: SelfLev
   return { level };
 }
 
-export function saveQuestionFavorite(db: DB, questionId: number, favorite: boolean) {
-  const q = db.prepare('SELECT id FROM questions WHERE id = ?').get(questionId);
-  if (!q) throw notFound('题目不存在');
-  db.prepare('UPDATE questions SET favorite = ? WHERE id = ?').run(favorite ? 1 : 0, questionId);
-  return { favorite };
-}
-
 export function archiveMistake(db: DB, questionId: number, archived: boolean) {
   const q = db.prepare('SELECT id FROM questions WHERE id = ?').get(questionId);
   if (!q) throw notFound('题目不存在');

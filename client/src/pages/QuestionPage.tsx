@@ -13,6 +13,7 @@ import { cn } from '../lib/cn';
 import { fmtDateTime } from '../lib/format';
 import {
   SELF_LEVEL_LABELS,
+  type FavoriteResult,
   type KnowledgePoint,
   type QuestionAdmin,
   type QuestionHistory,
@@ -139,13 +140,13 @@ export default function QuestionPage() {
     const next = !admin.favorite;
     setFavoriteBusy(true);
     try {
-      await api.put(`/questions/${questionId}/favorite`, { favorite: next });
+      const result = await api.put<FavoriteResult>(`/questions/${questionId}/favorite`, { favorite: next });
       setData((prev) =>
         prev
           ? {
               ...prev,
-              admin: { ...prev.admin, favorite: next },
-              history: { ...prev.history, favorite: next },
+              admin: { ...prev.admin, favorite: result.favorite },
+              history: { ...prev.history, favorite: result.favorite },
             }
           : prev,
       );

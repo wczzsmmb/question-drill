@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePersisted } from '../hooks/use-persisted';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, History } from 'lucide-react';
+import { ChevronLeft, History, Star } from 'lucide-react';
 import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
@@ -14,7 +14,7 @@ import { ErrorState, LoadingState } from '../components/ui/states';
 import { useToast } from '../context/ToastContext';
 import { cn } from '../lib/cn';
 import { fmtDateTime, fmtDuration, ordinal } from '../lib/format';
-import { KIND_LABELS, SELF_LEVEL_LABELS, type PracticeQuestion, type PracticeView, type SelfLevel } from '../types';
+import { KIND_LABELS, SELF_LEVEL_LABELS, type FavoriteResult, type PracticeQuestion, type PracticeView, type SelfLevel } from '../types';
 
 /** 复盘：一题一屏，题干 / 四个结论块 / 选项 / 解析 / 我的补充 */
 export default function ResultPage() {
@@ -30,6 +30,7 @@ export default function ResultPage() {
   const [idx, setIdx] = usePersisted(`kaoyan.result.${sessionId}.idx`, 0);
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [selfBusy, setSelfBusy] = useState(false);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [historyQuestion, setHistoryQuestion] = useState<number | null>(null);
 
   useEffect(() => {
@@ -67,6 +68,30 @@ export default function ResultPage() {
       show((err as Error).message, 'error');
     } finally {
       setSelfBusy(false);
+    }
+  }
+
+  async function toggleFavorite(question: PracticeQuestion) {
+    if (favoriteBusy) return;
+    const next = !question.favorite;
+    const patch = (value: boolean, ids: Set<number>) => {
+      if (!data) return;
+      setData({
+        ...data,
+        questions: data.questions.map((item) => (ids.has(item.questionId) ? { ...item, favorite: value } : item)),
+      });
+    };
+    const seed = new Set([question.questionId]);
+    setFavoriteBusy(true);
+    patch(next, seed);
+    try {
+      const result = await api.put<FavoriteResult>(`/questions/${question.questionId}/favorite`, { favorite: next });
+      patch(result.favorite, new Set(result.questions));
+    } catch (err) {
+      patch(!next, seed);
+      show((err as Error).message, 'error');
+    } finally {
+      setFavoriteBusy(false);
     }
   }
 
@@ -161,13 +186,30 @@ export default function ResultPage() {
             <span>
               {current.type === 'single' ? '单选题' : '多选题'} · {current.score} 分
             </span>
-            <button
-              type="button"
-              onClick={() => setHistoryQuestion(current.questionId)}
-              className="ml-auto inline-flex items-center gap-1 transition-colors hover:text-foreground"
-            >
-              <History className="size-3.5" strokeWidth={1.8} /> 历史
-            </button>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleFavorite(current)}
+                disabled={favoriteBusy}
+                aria-label={current.favorite ? '取消收藏' : '收藏这道题'}
+                aria-pressed={current.favorite}
+                title={current.favorite ? '取消收藏' : '收藏这道题'}
+                className="inline-flex items-center transition-colors hover:text-foreground disabled:opacity-50"
+              >
+                <Star
+                  className={cn('size-3.5', current.favorite ? 'fill-current text-foreground' : '')}
+                  strokeWidth={1.8}
+                />
+              </button>
+              <span className="text-border">｜</span>
+              <button
+                type="button"
+                onClick={() => setHistoryQuestion(current.questionId)}
+                className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+              >
+                <History className="size-3.5" strokeWidth={1.8} /> 历史
+              </button>
+            </div>
           </div>
 
           <div className="reading-question mt-2.5 text-foreground">{current.stem}</div>
