@@ -495,12 +495,14 @@ export default function StudyPage() {
         : question;
 
   const backFace = (
-    <div className="flex w-full flex-col gap-3 text-left">
+    // 题干和正文是一个整体：题干贴着自己下面那块的上沿，整块在卡片里垂直居中
+    <div className="flex min-h-full w-full flex-col justify-center gap-3 text-left">
       {backStem ? (
-        <p className="reading-sm w-full whitespace-pre-wrap border-b border-border pb-2.5 text-left font-medium text-foreground">
+        <p className="reading-sm w-full shrink-0 whitespace-pre-wrap border-b border-border pb-2.5 text-left font-medium text-foreground">
           {richText(backStem)}
         </p>
       ) : null}
+      <div className="flex flex-col gap-3">
       {card.type === 'qa' && answerRest ? (
         <>
           <p className="reading reading-strong w-full whitespace-pre-wrap text-left text-[calc(var(--reading-size)+1px)] text-foreground">
@@ -531,6 +533,7 @@ export default function StudyPage() {
           ) : null}
         </div>
       ) : null}
+      </div>
     </div>
   );
 
@@ -559,48 +562,54 @@ export default function StudyPage() {
               flippable && revealed && !isCloze && '[transform:rotateY(180deg)]',
             )}
           >
-            {/* 正面：没翻之前题目居中，翻过就整块靠左 */}
+            {/* 正面：没翻之前题目居中 */}
             <span
               className={cn(
                 'absolute inset-0 flex flex-col rounded-2xl bg-card p-6 [backface-visibility:hidden]',
-                revealed || !flippable ? 'justify-start' : 'justify-center',
                 isCloze && '[backface-visibility:visible]',
               )}
             >
-              <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
+              <OverlayScroll className="w-full flex-1" innerClassName="px-1" onScroll={noteScroll}>
                 {isCloze ? (
-                  <p className={cn('reading whitespace-pre-wrap text-foreground', revealed || !flippable ? 'text-left' : 'text-center')}>
-                    {cloze.map((segment, i) =>
-                      segment.hidden ? (
-                        revealed ? (
-                          <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
-                            {segment.text}
-                          </mark>
+                  <div className="flex min-h-full w-full flex-col justify-center">
+                    <p
+                      className={cn(
+                        'reading whitespace-pre-wrap text-foreground',
+                        revealed || !flippable ? 'text-left' : 'text-center',
+                      )}
+                    >
+                      {cloze.map((segment, i) =>
+                        segment.hidden ? (
+                          revealed ? (
+                            <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
+                              {segment.text}
+                            </mark>
+                          ) : (
+                            <span
+                              key={i}
+                              aria-hidden
+                              className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
+                            />
+                          )
                         ) : (
-                          <span
-                            key={i}
-                            aria-hidden
-                            className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
-                          />
-                        )
-                      ) : (
-                        <span key={i}>{segment.text}</span>
-                      ),
-                    )}
-                  </p>
+                          <span key={i}>{segment.text}</span>
+                        ),
+                      )}
+                    </p>
+                  </div>
                 ) : flippable ? (
-                  <div className="w-full">{frontFace}</div>
+                  <div className="flex min-h-full w-full flex-col justify-center">{frontFace}</div>
                 ) : (
-                  <div className="w-full">{backFace}</div>
+                  <div className="flex min-h-full w-full flex-col">{backFace}</div>
                 )}
               </OverlayScroll>
             </span>
 
-            {/* 背面：题目在上、内容在下，全部靠左 */}
+            {/* 背面：题目在上、正文在下（正文垂直居中），全部靠左 */}
             {isCloze || !flippable ? null : (
-              <span className="absolute inset-0 flex flex-col justify-start rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
-                <OverlayScroll className="max-h-full w-full" innerClassName="px-1" onScroll={noteScroll}>
-                  <div className="w-full">{backFace}</div>
+              <span className="absolute inset-0 flex flex-col rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
+                <OverlayScroll className="w-full flex-1" innerClassName="px-1" onScroll={noteScroll}>
+                  {backFace}
                 </OverlayScroll>
               </span>
             )}
