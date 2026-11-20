@@ -205,6 +205,8 @@ function buildDataset(sourceFile) {
       // 断行解析不入库正文，留空给「补解析」；原始状态记在 issues 里
       analysis: stub ? '' : String(row.analysis_body ?? '').trim(),
       analysisStub: stub,
+      // 「补解析」脚本会把断行题的解析填回来，并写清来源（原卷/讲真题/补充）
+      analysisSource: '',
       answer: correct,
       discipline: row.discipline_code || '',
       tags,
@@ -243,7 +245,16 @@ function buildDataset(sourceFile) {
 /* ────────────────────────────── 入库：数据集 → 应用库 ────────────────────────────── */
 
 function importDataset(db, dataset) {
-  const report = { collectionId: 0, papersNew: 0, papersReused: 0, questionsNew: 0, questionsReused: 0, refreshed: 0, issues: 0 };
+  const report = {
+    collectionId: 0,
+    papersNew: 0,
+    papersReused: 0,
+    questionsNew: 0,
+    questionsReused: 0,
+    refreshed: 0,
+    resolved: 0,
+    issues: 0,
+  };
 
   const hasSource = db
     .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='question_source'")
@@ -375,7 +386,11 @@ function importDataset(db, dataset) {
               'cross_checked',
               'cross_checked',
               question.analysisStub ? 'needs_review' : 'cross_checked',
-              question.analysisStub ? '真题库解析断行（只有「选项A」这类指向），解析留空，待补。' : '',
+              question.analysisStub
+                ? '真题库解析断行（只有「选项A」这类指向），解析留空，待补。'
+                : question.analysisSource
+                  ? `解析来源：${question.analysisSource}`
+                  : '',
               at,
               status,
             );
@@ -447,6 +462,29 @@ function importDataset(db, dataset) {
               'INSERT OR REPLACE INTO question_versions (question_id, version, snapshot, reason, created_at) VALUES (?, ?, ?, ?, ?)',
             ).run(existing.id, version, JSON.stringify(snapshotOf(db, existing.id)), 'import-real-2016-2026', at);
             report.refreshed += 1;
+            // 解析补齐后：四维状态升到 cross_checked，并关掉「解析缺失」的待核对条目
+            if (insertSource && question.analysis && !question.analysisStub) {
+              db.prepare(
+                `UPDATE question_source SET analysis_status='cross_checked', proofread_status='cross_checked',
+                  editorial_note=?, updated_at=? WHERE question_id=?`,
+              ).run(
+                question.analysisSource ? `解析来源：${question.analysisSource}` : '',
+                at,
+                existing.id,
+              );
+              db.prepare('UPDATE questions SET proofread_status=? WHERE id=?').run('cross_checked', existing.id);
+              const closed = db
+                .prepare(
+                  `UPDATE quality_issues SET status='resolved', resolution=?, resolved_at=?
+                    WHERE kind='analysis_missing' AND question_id=? AND status='open'`,
+                )
+                .run(
+                  question.analysisSource ? `已补解析（${question.analysisSource}）` : '已补解析',
+                  at,
+                  existing.id,
+                );
+              if (closed.changes) report.resolved += closed.changes;
+            }
           }
         }
       }
@@ -526,6 +564,7 @@ function main() {
     `入库：题集 #${report.collectionId}，试卷新增 ${report.papersNew} / 复用 ${report.papersReused}；` +
       `题目新增 ${report.questionsNew} / 已存在 ${report.questionsReused}；刷新 ${report.refreshed}；登记问题 ${report.issues}`,
   );
+  if (report.resolved) console.log(`关闭待核对解析条目：${report.resolved}`);
   console.log(`库内真题：${totals.questions} 题（单选 ${totals.singles} / 多选 ${totals.multis}，满分 ${totals.max_score}）`);
   console.log(`状态：${statuses.map((row) => `${row.proofread_status} ${row.n}`).join(' / ')}`);
   console.log(`试卷：${papers.map((row) => `${row.year}:${row.n}`).join(' ')}`);
