@@ -24,6 +24,7 @@
     "screenshots": "node tools/screenshots.mjs",
     "e2e:xiao4": "node e2e/xiao4.js",
     "deploy": "bash tools/deploy.sh",
+    "pull:db": "bash tools/pull-server-db.sh",
     "icons": "node tools/gen-icons.mjs",
     "import:luoyushui": "npm -w server run import:luoyushui",
     "parse:luoyushui": "node tools/parse-luoyushui.mjs"

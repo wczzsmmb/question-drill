@@ -121,6 +121,8 @@ npm run e2e:xiao4     # 2026 题库校对/练习/复盘专项检查（需先启�
 npm run deploy                  # 只更新代码（不动数据）
 npm run deploy -- --with-data   # 代码 + 用本地库覆盖服务器库（谨慎）
 npm run deploy -- --db-only     # 只换数据库，不动代码
+npm run pull:db                 # 把线上库一致快照拉回 data/backups/（不动本地库）
+npm run pull:db -- --replace-local  # 同上，并用线上库覆盖本地 data/kaoyan.db
 ```
 
 脚本：`tools/deploy.sh`。默认参数（可用环境变量覆盖：`DEPLOY_HOST` / `DEPLOY_SITE` / `DEPLOY_DIR` / `DEPLOY_PORT` / `DEPLOY_NODE_PREFIX`）：
