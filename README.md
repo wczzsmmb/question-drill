@@ -22,9 +22,23 @@
 
 ## 快速开始
 
-- **跑起来**：`npm install` → `cp .env.example .env` → `npm run dev`，开 <http://localhost:5173>。
-- **换成自己的题**：`tools/` 下的导入脚本按「题集 → 试卷 → 题目」写库，可重复执行。
-- **部署**：`npm run build` 后 `npm start`；`tools/deploy.sh` 是阿里云 + nginx + pm2 的参考脚本。
+```bash
+# 安装依赖（workspace，server + client 一起）
+npm install
+
+# 环境变量：端口、数据目录，默认数据在 ./data/kaoyan.db
+cp .env.example .env
+
+# 本地开发：后端 8787 + 前端 5173
+npm run dev
+
+# 生产构建并启动单进程
+npm run build && npm start
+
+# 换自己的题库：tools/ 下的导入脚本按「题集 → 试卷 → 题目」写库，可重复执行
+node tools/import-real-2016-2026.mjs --dry-run
+node tools/import-real-2016-2026.mjs
+```
 
 ## 界面
 
