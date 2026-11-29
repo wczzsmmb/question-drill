@@ -4,6 +4,8 @@ import { badRequest } from '../lib/http.js';
 import {
   abandonSession,
   completeSession,
+  countRoamPool,
+  createRoamSession,
   createSession,
   enterQuestion,
   getEvents,
@@ -44,6 +46,7 @@ const createSchema = z.object({
   durationMinutes: z.number().nullable().optional(),
   scopeRef: z.object({ sourceSessionId: z.number().optional(), label: z.string().optional() }).optional(),
   questionIds: z.array(z.number()).optional(),
+  graded: z.boolean().optional(),
   include: z
     .object({ lucky: z.boolean().optional(), dontKnow: z.boolean().optional(), unanswered: z.boolean().optional() })
     .optional(),
@@ -60,7 +63,59 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get('/practice-sessions/:id', (req) => {
     const id = requireNum((req.params as { id: string }).id, '练习');
-    return getSessionView(db(), id);
+    const q = req.query as Record<string, string>;
+    return getSessionView(db(), id, { offset: num(q.offset), limit: num(q.limit) });
+  });
+
+  const roamFilterSchema = z.object({
+    wrongOnly: z.boolean().optional(),
+    minWrong: z.number().optional(),
+    unseenOnly: z.boolean().optional(),
+    selfLevels: z.array(z.enum(['understand', 'lucky', 'dont_know'])).optional(),
+    collectionIds: z.array(z.number()).optional(),
+    paperIds: z.array(z.number()).optional(),
+    questionType: z.enum(['all', 'single', 'multi']).optional(),
+    favorite: z.boolean().optional(),
+    search: z.string().optional(),
+  });
+
+  /** 漫游筛选条件命中多少题 */
+  app.get('/roam/preview', (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const list = (value?: string) =>
+      value
+        ? value
+            .split(',')
+            .map((item) => Number(item))
+            .filter((item) => Number.isFinite(item))
+        : undefined;
+    return {
+      total: countRoamPool(db(), {
+        minWrong: num(q.minWrong),
+        unseenOnly: bool(q.unseenOnly),
+        selfLevels: q.selfLevels ? (q.selfLevels.split(',') as ('understand' | 'lucky' | 'dont_know')[]) : undefined,
+        collectionIds: list(q.collectionIds),
+        paperIds: list(q.paperIds),
+        questionType: (q.questionType as 'all' | 'single' | 'multi') ?? 'all',
+        favorite: bool(q.favorite),
+        search: q.search || undefined,
+      }),
+    };
+  });
+
+  /** 漫游：把筛选条件命中的题随机抽成一条长卷，不限题量、随时交卷 */
+  app.post('/roam-sessions', (req) => {
+    const body = parse(
+      z.object({
+        filter: roamFilterSchema.optional(),
+        durationMinutes: z.number().nullable().optional(),
+        questionOrder: z.enum(['original', 'random']).optional(),
+        optionOrder: z.enum(['original', 'random']).optional(),
+      }),
+      req.body,
+    );
+    const created = createRoamSession(db(), body);
+    return { ...created, session: getSessionView(db(), created.id).session };
   });
 
   app.patch('/practice-sessions/:id/draft', (req) => {
@@ -150,7 +205,8 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get('/practice-sessions/:id/result', (req) => {
     const id = requireNum((req.params as { id: string }).id, '练习');
-    return getResult(db(), id);
+    const q = req.query as Record<string, string>;
+    return getResult(db(), id, { offset: num(q.offset), limit: num(q.limit) });
   });
 
   app.get('/practice-sessions/:id/events', (req) => {

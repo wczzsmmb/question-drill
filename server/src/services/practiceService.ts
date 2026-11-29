@@ -21,6 +21,10 @@ export interface CreateSessionInput {
   durationMinutes?: number | null;
   scopeRef?: { sourceSessionId?: number; label?: string };
   questionIds?: number[];
+  /** 自定义题目来自漫游/组卷时，成套卷要按整卷计分 */
+  graded?: boolean;
+  /** 漫游：不计题量、随时交卷，满分按已答算 */
+  roam?: boolean;
   include?: { lucky?: boolean; dontKnow?: boolean; unanswered?: boolean };
 }
 
@@ -255,24 +259,53 @@ export function createSession(db: DB, input: CreateSessionInput) {
     scope = input.scopeRef?.sourceSessionId ? 'session_mistakes' : sessionPaperId ? 'paper_mistakes' : 'collection_mistakes';
     isGraded = 0;
   } else {
-    if (!input.paperId) throw badRequest('专项练习需要指定试卷');
-    paper = getPaper(db, input.paperId);
     const requested = Array.from(new Set(input.questionIds ?? []));
     if (requested.length === 0) throw badRequest('请先选择要练习的题目');
-    const valid = db
-      .prepare('SELECT id, type FROM questions WHERE paper_id = ?')
-      .all(input.paperId) as { id: number; type: string }[];
-    const validMap = new Map(valid.map((q) => [q.id, q.type]));
-    for (const id of requested) {
-      if (!validMap.has(id)) throw badRequest('所选题目不属于该试卷');
-      if (questionType !== 'all' && validMap.get(id) !== questionType) throw badRequest('所选题目与题型筛选不符');
-    }
+    const placeholders = requested.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT q.id, q.type, p.id AS paper_id, p.full_name AS paper_name, p.collection_id, c.name AS collection_name
+         FROM questions q JOIN papers p ON p.id = q.paper_id JOIN collections c ON c.id = p.collection_id
+         WHERE q.id IN (${placeholders})`,
+      )
+      .all(...requested) as {
+      id: number;
+      type: string;
+      paper_id: number;
+      paper_name: string;
+      collection_id: number;
+      collection_name: string;
+    }[];
+    if (rows.length !== requested.length) throw badRequest('所选题目中有不存在的题');
+    const rowMap = new Map(rows.map((row) => [row.id, row]));
     questionIds = requested;
-    collectionId = paper.collection_id as number;
-    title = `${paper.full_name} · 专项练习`;
-    sequenceScope = `paper:${input.paperId}:custom`;
-    isGraded = 0;
-    scope = 'custom';
+    if (input.paperId) {
+      // 单套卷内组卷：保持原来的校验口径
+      paper = getPaper(db, input.paperId);
+      for (const id of requested) {
+        const row = rowMap.get(id)!;
+        if (row.paper_id !== input.paperId) throw badRequest('所选题目不属于该试卷');
+        if (questionType !== 'all' && row.type !== questionType) throw badRequest('所选题目与题型筛选不符');
+      }
+      collectionId = paper.collection_id as number;
+      title = `${paper.full_name} · 专项练习`;
+      sequenceScope = `paper:${input.paperId}:custom`;
+    } else if (collectionId) {
+      // 整个题集内组卷
+      const collectionName = rows[0].collection_name;
+      for (const row of rows) {
+        if (row.collection_id !== collectionId) throw badRequest('所选题目不属于该题集');
+        if (questionType !== 'all' && row.type !== questionType) throw badRequest('所选题目与题型筛选不符');
+      }
+      title = `${collectionName} · ${input.scopeRef?.label ?? '专项练习'}`;
+      sequenceScope = `collection:${collectionId}:custom`;
+    } else {
+      // 跨题集：漫游从整个题库/多套卷抽题，题目不属于同一张卷
+      title = input.scopeRef?.label ?? '专项练习';
+      sequenceScope = 'mixed:custom';
+    }
+    isGraded = input.graded ? 1 : 0;
+    scope = input.roam ? 'roam' : 'custom';
   }
 
   if (duration === undefined) {
@@ -345,6 +378,137 @@ export function createSession(db: DB, input: CreateSessionInput) {
     });
     return { id: sessionId, sequenceNumber: sequence };
   })();
+}
+
+export interface RoamFilter {
+  /** 只看错过的题；minWrong 是错误次数下限（1/2/3…） */
+  wrongOnly?: boolean;
+  minWrong?: number;
+  /** 只看没练过的题 */
+  unseenOnly?: boolean;
+  /** 按最近一次自评筛 */
+  selfLevels?: ('understand' | 'lucky' | 'dont_know')[];
+  collectionIds?: number[];
+  paperIds?: number[];
+  questionType?: 'all' | 'single' | 'multi';
+  favorite?: boolean;
+  search?: string;
+}
+
+export interface RoamSessionInput {
+  filter?: RoamFilter;
+  durationMinutes?: number | null;
+  questionOrder?: 'original' | 'random';
+  optionOrder?: 'original' | 'random';
+}
+
+const SELF_LABELS: Record<string, string> = { understand: '掌握', lucky: '侥幸', dont_know: '不会' };
+
+function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; label: string } {
+  const cond: string[] = [];
+  const params: unknown[] = [];
+  const parts: string[] = [];
+
+  const minWrong = filter.minWrong && filter.minWrong > 0 ? filter.minWrong : filter.wrongOnly ? 1 : 0;
+  if (minWrong > 0) {
+    cond.push('COALESCE(att.wrong, 0) >= ?');
+    params.push(minWrong);
+    parts.push(minWrong > 1 ? `错 ≥${minWrong} 次` : '错题');
+  }
+  if (filter.unseenOnly) {
+    cond.push('COALESCE(att.attempts, 0) = 0');
+    parts.push('未练过');
+  }
+  if (filter.selfLevels?.length) {
+    cond.push(`qm.level IN (${filter.selfLevels.map(() => '?').join(', ')})`);
+    params.push(...filter.selfLevels);
+    parts.push(filter.selfLevels.map((level) => SELF_LABELS[level] ?? level).join('/'));
+  }
+  if (filter.collectionIds?.length) {
+    cond.push(`p.collection_id IN (${filter.collectionIds.map(() => '?').join(', ')})`);
+    params.push(...filter.collectionIds);
+  }
+  if (filter.paperIds?.length) {
+    cond.push(`q.paper_id IN (${filter.paperIds.map(() => '?').join(', ')})`);
+    params.push(...filter.paperIds);
+  }
+  if (filter.questionType && filter.questionType !== 'all') {
+    cond.push('q.type = ?');
+    params.push(filter.questionType);
+    parts.push(filter.questionType === 'single' ? '单选' : '多选');
+  }
+  if (filter.favorite) {
+    cond.push('q.favorite = 1');
+    parts.push('收藏');
+  }
+  if (filter.search?.trim()) {
+    cond.push('q.stem LIKE ?');
+    params.push(`%${filter.search.trim()}%`);
+    parts.push(`搜索「${filter.search.trim()}」`);
+  }
+
+  const sql = `SELECT q.id
+     FROM questions q
+     JOIN papers p ON p.id = q.paper_id
+     LEFT JOIN (
+       SELECT question_id,
+         COUNT(*) AS attempts,
+         SUM(CASE WHEN result = 'wrong' THEN 1 ELSE 0 END) AS wrong
+       FROM question_attempts GROUP BY question_id
+     ) att ON att.question_id = q.id
+     LEFT JOIN question_marks qm ON qm.question_id = q.id
+     WHERE ${cond.length ? cond.join(' AND ') : '1 = 1'}`;
+
+  return { sql, params, label: parts.length ? parts.join(' · ') : '全部题库' };
+}
+
+/** 筛选条件命中多少题（给漫游页实时显示用，不建卷） */
+export function countRoamPool(db: DB, filter: RoamFilter = {}): number {
+  const { sql, params } = roamCondition(filter);
+  return (db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get(...params) as { n: number }).n;
+}
+
+/**
+ * 漫游：把筛选条件命中的所有题当成一条长卷，默认打乱题序、随时交卷。
+ * 条件可叠加（错题次数 / 未练过 / 自评 / 题集多选 / 套卷多选 / 题型 / 收藏 / 关键词），
+ * 前端一次只向服务端要 33 题，不会一次卸下几百道题。
+ */
+export function createRoamSession(db: DB, input: RoamSessionInput) {
+  const filter = input.filter ?? {};
+  const { sql, params, label } = roamCondition(filter);
+  const rows = db.prepare(`${sql} ORDER BY RANDOM()`).all(...params) as { id: number }[];
+  if (rows.length === 0) throw badRequest('当前筛选条件没有题目');
+
+  const nameParts: string[] = [];
+  if (filter.collectionIds?.length) {
+    const names = db
+      .prepare(`SELECT name FROM collections WHERE id IN (${filter.collectionIds.map(() => '?').join(', ')}) ORDER BY sort_order, id`)
+      .all(...filter.collectionIds) as { name: string }[];
+    if (names.length) nameParts.push(names.map((row) => row.name).join('、'));
+  }
+  if (filter.paperIds?.length) {
+    const names = db
+      .prepare(`SELECT full_name FROM papers WHERE id IN (${filter.paperIds.map(() => '?').join(', ')}) ORDER BY year, sequence`)
+      .all(...filter.paperIds) as { full_name: string }[];
+    if (names.length) nameParts.push(names.map((row) => row.full_name).join('、'));
+  }
+  const suffix = [nameParts.join(' / '), label === '全部题库' && nameParts.length > 0 ? null : label]
+    .filter(Boolean)
+    .join(' · ');
+  const title = `漫游 · ${suffix || '全部题库'}`;
+
+  return createSession(db, {
+    kind: 'custom',
+    // 题集名已经写进 title，这里不再传 collectionId（否则标题会重复一遍题集名）
+    feedback: 'whole_paper',
+    questionOrder: input.questionOrder ?? 'random',
+    optionOrder: input.optionOrder ?? 'original',
+    durationMinutes: input.durationMinutes,
+    questionIds: rows.map((row) => row.id),
+    graded: true,
+    roam: true,
+    scopeRef: { label: title },
+  });
 }
 
 function buildQuestionView(
@@ -487,13 +651,18 @@ function timerView(session: Record<string, unknown>, serverNow: string) {
   };
 }
 
-export function getSessionView(db: DB, id: number) {
+export function getSessionView(db: DB, id: number, opts: { offset?: number; limit?: number } = {}) {
   settleStale(db, id);
   const session = rawSession(db, id);
   const serverNow = nowIso();
-  const psqs = db
+  const allPsqs = db
     .prepare('SELECT * FROM practice_session_questions WHERE session_id = ? ORDER BY position')
     .all(id) as Record<string, unknown>[];
+  const total = allPsqs.length;
+  const offset = Math.max(Math.min(opts.offset ?? 0, Math.max(total - 1, 0)), 0);
+  const limit = opts.limit && opts.limit > 0 ? Math.min(Math.round(opts.limit), 200) : total;
+  // 漫游这类长卷一次只取一窗（默认 33 题），避免一次把几百道题的题干+选项全塞进首屏
+  const psqs = offset === 0 && limit >= total ? allPsqs : allPsqs.slice(offset, offset + limit);
   const revealAll = session.status === 'completed';
   const annotationCache = new Map<number, AnnotationView[]>();
   if (revealAll) {
@@ -541,6 +710,20 @@ export function getSessionView(db: DB, id: number) {
       : null,
     timer: timerView(session, serverNow),
     questions: psqs.map((pq) => buildQuestionView(db, session, pq, revealAll, annotationCache)),
+    /** 全卷题号索引（只含题号/题型/作答状态），答题卡靠它显示整卷，不受分页影响 */
+    index: allPsqs.map((pq) => ({
+      position: pq.position as number,
+      id: pq.id as number,
+      questionId: pq.question_id as number,
+      type: pq.type as 'single' | 'multi',
+      result: (pq.result as string | null) ?? null,
+      submitted: !!pq.submitted_at,
+      answered: pq.submitted_at
+        ? pq.result !== 'unanswered' && pq.result !== null
+        : parseJson<number[]>(pq.draft as string, []).length > 0,
+    })),
+    window: { offset, limit: psqs.length, total },
+    total,
     summary,
     permissions: {
       canDraft: session.status === 'in_progress',
@@ -688,8 +871,13 @@ function finalizeScore(db: DB, sessionId: number): void {
   }
   const row = db
     .prepare(
-      `SELECT COALESCE(SUM(CASE WHEN result='correct' THEN score ELSE 0 END),0) AS score,
-        COALESCE(SUM(score),0) AS max FROM practice_session_questions WHERE session_id = ?`,
+      session.scope === 'roam'
+        ? // 漫游随时交卷：满分只算答过的题，没答的不扣分也不计分母
+          `SELECT COALESCE(SUM(CASE WHEN result='correct' THEN score ELSE 0 END),0) AS score,
+            COALESCE(SUM(CASE WHEN result IN ('correct','wrong') THEN score ELSE 0 END),0) AS max
+           FROM practice_session_questions WHERE session_id = ?`
+        : `SELECT COALESCE(SUM(CASE WHEN result='correct' THEN score ELSE 0 END),0) AS score,
+            COALESCE(SUM(score),0) AS max FROM practice_session_questions WHERE session_id = ?`,
     )
     .get(sessionId) as { score: number; max: number };
   db.prepare('UPDATE practice_sessions SET score = ?, max_score = ? WHERE id = ?').run(
@@ -934,10 +1122,10 @@ export function getEvents(db: DB, sessionId: number) {
     .map((e) => ({ ...(e as object), meta: parseJson((e as { meta: string }).meta, null) }));
 }
 
-export function getResult(db: DB, id: number) {
+export function getResult(db: DB, id: number, opts: { offset?: number; limit?: number } = {}) {
   const session = rawSession(db, id);
   if (session.status === 'in_progress') throw badRequest('练习尚未结束，暂不能查看完整结果');
-  const view = getSessionView(db, id);
+  const view = getSessionView(db, id, opts);
   const byType = db
     .prepare(
       `SELECT type, COUNT(*) AS total,

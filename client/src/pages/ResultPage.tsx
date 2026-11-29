@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePersisted } from '../hooks/use-persisted';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, History, Star } from 'lucide-react';
@@ -6,6 +6,7 @@ import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
 import { AnswerSheet, AnswerSheetLegend, answerCounts } from '../components/AnswerSheet';
+import { buildSheetQuestions } from '../lib/answerSheet';
 import { ScoreGauge } from '../components/ScoreGauge';
 import { QuestionAnalysis } from '../components/QuestionAnalysis';
 import { QuestionHistoryModal } from '../components/QuestionHistory';
@@ -13,7 +14,7 @@ import { SelfAssessment } from '../components/SelfAssessment';
 import { ErrorState, LoadingState } from '../components/ui/states';
 import { useToast } from '../context/ToastContext';
 import { cn } from '../lib/cn';
-import { fmtDateTime, fmtDuration, ordinal } from '../lib/format';
+import { fmtDateTime, fmtDuration, ordinal, percent } from '../lib/format';
 import { KIND_LABELS, SELF_LEVEL_LABELS, type FavoriteResult, type PracticeQuestion, type PracticeView, type SelfLevel } from '../types';
 
 /** 复盘：一题一屏，题干 / 四个结论块 / 选项 / 解析 / 我的补充 */
@@ -23,7 +24,7 @@ export default function ResultPage() {
   const navigate = useNavigate();
   const { show } = useToast();
   const { data, setData, loading, error, reload } = useAsync<PracticeView>(
-    () => api.get(`/practice-sessions/${sessionId}/result`),
+    () => api.get(`/practice-sessions/${sessionId}/result?offset=0&limit=33`),
     [sessionId],
   );
   // 复盘看到第几题也记下来：刷新/切回来不会跳回第一题
@@ -39,10 +40,52 @@ export default function ResultPage() {
 
   const questions = data?.questions ?? [];
   const current: PracticeQuestion | null = questions[Math.min(idx, Math.max(questions.length - 1, 0))] ?? null;
+  const total = data?.total ?? questions.length;
+  const pendingPageRef = useRef(new Map<number, Promise<void>>());
+
+  /** 复盘也渐进加载：一次 33 题，翻到这一批最后几道时再拉下一批 */
+  const loadPage = useCallback(
+    (offset: number) => {
+      const existing = pendingPageRef.current.get(offset);
+      if (existing) return existing;
+      const task = (async () => {
+        try {
+          const page = await api.get<PracticeView>(`/practice-sessions/${sessionId}/result?offset=${offset}&limit=33`);
+          setData((prev) => {
+            if (!prev) return page;
+            const merged = new Map(prev.questions.map((question) => [question.id, question]));
+            page.questions.forEach((question) => merged.set(question.id, question));
+            return { ...page, questions: [...merged.values()].sort((a, b) => a.position - b.position) };
+          });
+        } catch (err) {
+          show((err as Error).message, 'error');
+        } finally {
+          pendingPageRef.current.delete(offset);
+        }
+      })();
+      pendingPageRef.current.set(offset, task);
+      return task;
+    },
+    [sessionId, setData, show],
+  );
+
+  useEffect(() => {
+    if (!data) return;
+    const loaded = data.questions.length;
+    const all = data.total ?? loaded;
+    if (loaded >= all) return;
+    if (idx < loaded - 5) return;
+    void loadPage(loaded);
+  }, [idx, data, loadPage]);
 
   function jumpTo(position: number) {
-    const target = Math.min(Math.max(1, position), Math.max(questions.length, 1));
-    setIdx(target - 1);
+    const target = Math.min(Math.max(1, position), Math.max(total, 1));
+    const index = target - 1;
+    if (data && index >= data.questions.length) {
+      const size = data.window?.limit || 33;
+      void loadPage(Math.floor(index / size) * size);
+    }
+    setIdx(index);
     window.requestAnimationFrame(() => {
       questionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
@@ -125,7 +168,9 @@ export default function ResultPage() {
   const anyReveal = questions.some((question) => question.reveal);
   const graded = session.isGraded && session.status === 'completed';
   const counts = answerCounts(questions, anyReveal);
-  const total = questions.length;
+  const answeredTotal = session.correctCount + session.wrongCount;
+  const accuracy = answeredTotal > 0 ? percent(session.correctCount, answeredTotal) : '—';
+  const sheetQuestions = buildSheetQuestions(questions, data.index);
   const last = current.position >= total;
   const first = current.position <= 1;
 
@@ -157,13 +202,20 @@ export default function ResultPage() {
           <ScoreGauge
             value={graded ? session.score ?? 0 : counts.correct}
             max={graded ? Math.max(session.maxScore ?? 0, 1) : total}
-            caption={graded ? `满分 ${session.maxScore ?? 0} 分` : `共 ${total} 题`}
+            caption={
+              graded
+                ? session.scope === 'roam'
+                  ? `已答 ${answeredTotal} / ${total} 题 · 满分 ${session.maxScore ?? 0} 分`
+                  : `满分 ${session.maxScore ?? 0} 分`
+                : `共 ${total} 题`
+            }
             className="mt-1"
           />
 
-          <div className="mt-2.5 grid grid-cols-3 gap-2">
-            <StatPill label="答对" value={counts.correct} tone="success" />
-            <StatPill label="答错" value={counts.wrong} tone="destructive" />
+          <div className="mt-2.5 grid grid-cols-4 gap-2">
+            <StatPill label="答对" value={session.correctCount} tone="success" />
+            <StatPill label="答错" value={session.wrongCount} tone="destructive" />
+            <StatPill label="正确率" value={accuracy} />
             <StatPill label="时长" value={fmtDuration(session.elapsedMs)} />
           </div>
         </section>
@@ -171,7 +223,7 @@ export default function ResultPage() {
         <section className="app-card">
           <h2 className="mb-2 text-label font-semibold text-foreground">答题卡</h2>
           <AnswerSheet
-            questions={questions}
+            questions={sheetQuestions}
             currentId={current.id}
             reveal={anyReveal}
             onJump={jumpTo}

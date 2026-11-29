@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { SessionSummary } from '../types';
 import { KIND_LABELS } from '../types';
 import { cn } from '../lib/cn';
-import { fmtDuration, fmtShortDateTime, ordinal } from '../lib/format';
+import { fmtDuration, fmtShortDateTime, ordinal, percent } from '../lib/format';
 
 export function SessionRow({
   session,
@@ -20,11 +20,13 @@ export function SessionRow({
 }) {
   const running = session.status === 'in_progress';
   const graded = session.isGraded && session.status === 'completed';
+  const answered = session.correctCount + session.wrongCount;
   const timeLabel = running ? '进行中' : fmtShortDateTime(session.completedAt ?? session.startedAt);
 
   const meta = [
     showTitle ? session.title : KIND_LABELS[session.kind],
     graded ? `${session.score ?? 0}/${session.maxScore ?? 0} 分` : null,
+    !running && answered > 0 ? `正确率 ${percent(session.correctCount, answered)}` : null,
     `用时 ${fmtDuration(session.elapsedMs)}`,
     !running && session.wrongCount > 0 ? `错题 ${session.wrongCount}` : null,
   ].filter(Boolean) as string[];

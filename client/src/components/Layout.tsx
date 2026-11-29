@@ -148,8 +148,8 @@ export function OfflineBanner() {
 }
 
 const NAV = [
+  { to: '/roam', label: '漫游', match: (p: string) => p.startsWith('/roam') },
   { to: '/', label: '试卷', match: (p: string) => p === '/' || p.startsWith('/papers') || p.startsWith('/practice') },
-  { to: '/mistakes', label: '试题', match: (p: string) => p.startsWith('/mistakes') },
   { to: '/cards', label: '知识点', match: (p: string) => p.startsWith('/cards') || p.startsWith('/study') },
   { to: '/records', label: '记录', match: (p: string) => p.startsWith('/records') },
 ];

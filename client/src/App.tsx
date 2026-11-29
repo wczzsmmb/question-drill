@@ -7,6 +7,7 @@ import { lazy, Suspense } from 'react';
 import { LoadingState } from './components/ui/states';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
+const RoamPage = lazy(() => import('./pages/RoamPage'));
 const PracticePage = lazy(() => import('./pages/PracticePage'));
 const RecordsPage = lazy(() => import('./pages/RecordsPage'));
 const ResultPage = lazy(() => import('./pages/ResultPage'));
@@ -89,6 +90,7 @@ export default function App() {
       <Suspense fallback={<main className="mx-auto w-full max-w-reading px-4 py-4 sm:px-6"><LoadingState lines={5} /></main>}>
       <Routes>
         <Route path="/" element={<HomePage />} />
+        <Route path="/roam" element={<RoamPage />} />
         <Route path="/practice/:id" element={<PracticePage />} />
         <Route path="/records" element={<RecordsPage />} />
         <Route path="/records/:id" element={<ResultPage />} />

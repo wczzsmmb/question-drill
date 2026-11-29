@@ -462,6 +462,16 @@ export interface FavoriteResult {
   cards: number[];
 }
 
+export interface PracticeIndexItem {
+  position: number;
+  id: number;
+  questionId: number;
+  type: 'single' | 'multi';
+  result: 'correct' | 'wrong' | 'unanswered' | null;
+  submitted: boolean;
+  answered: boolean;
+}
+
 export interface PracticeView {
   session: SessionSummary & {
     title: string;
@@ -473,6 +483,11 @@ export interface PracticeView {
   paper: { id: number; fullName: string; name: string; collectionId: number; collectionName: string; isDemo: boolean } | null;
   timer: TimerState;
   questions: PracticeQuestion[];
+  /** 全卷题号索引：渐进加载时答题卡靠它显示整卷 */
+  index: PracticeIndexItem[];
+  /** 本次只取了一窗题时，window 说明窗口位置，total 是全卷题数 */
+  window: { offset: number; limit: number; total: number };
+  total: number;
   summary: Record<string, unknown>;
   permissions: {
     canDraft: boolean;

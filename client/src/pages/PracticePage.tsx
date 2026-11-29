@@ -15,6 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
 import { arraysEqual, beaconPost } from '../lib/net';
+import { buildSheetQuestions } from '../lib/answerSheet';
 import { clearSessionPending, pendingDrafts, queueDraft, removePending } from '../lib/pending';
 import { confirmToneSuppressed, doneToneSuppressed } from '../lib/sfx';
 import { cn } from '../lib/cn';
@@ -52,7 +53,7 @@ export default function PracticePage() {
   const { show } = useToast();
   const { settings, readingFont, readingBold, setReadingFont, setReadingBold } = useSettings();
   const { data, setData, loading, error, reload } = useAsync<PracticeView>(
-    () => api.get(`/practice-sessions/${sessionId}`),
+    () => api.get(`/practice-sessions/${sessionId}?offset=0&limit=33`),
     [sessionId],
   );
 
@@ -115,6 +116,65 @@ export default function PracticePage() {
       syncTimer(view.timer);
     },
     [setData, syncTimer],
+  );
+
+  /**
+   * 渐进式加载：一次只跟服务端要 33 题，翻到这一批最后几道时再补下一批。
+   * 同一页重复请求会复用同一个 Promise，避免来回翻题时打成一团。
+   */
+  const pendingPagesRef = useRef(new Map<number, Promise<void>>());
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadPage = useCallback(
+    (offset: number) => {
+      const existing = pendingPagesRef.current.get(offset);
+      if (existing) return existing;
+      const task = (async () => {
+        setLoadingMore(true);
+        try {
+          const page = await api.get<PracticeView>(`/practice-sessions/${sessionId}?offset=${offset}&limit=33`);
+          const prev = dataRef.current;
+          page.questions.forEach((q) => {
+            if (q.submitted) {
+              answersRef.current[q.id] = q.answer ?? [];
+            } else {
+              answersRef.current[q.id] = answersRef.current[q.id] ?? q.draft ?? [];
+            }
+            versionsRef.current[q.id] = q.draftVersion;
+            serverDraftsRef.current[q.id] = q.draft ?? [];
+          });
+          if (!prev) {
+            applyView(page);
+            return;
+          }
+          const merged = new Map(prev.questions.map((q) => [q.id, q]));
+          page.questions.forEach((q) => merged.set(q.id, q));
+          applyView({
+            ...page,
+            questions: [...merged.values()].sort((a, b) => a.position - b.position),
+          });
+        } catch (err) {
+          show((err as Error).message, 'error');
+        } finally {
+          pendingPagesRef.current.delete(offset);
+          setLoadingMore(false);
+        }
+      })();
+      pendingPagesRef.current.set(offset, task);
+      return task;
+    },
+    [applyView, sessionId, show],
+  );
+
+  /** 跳到还没加载的题号时，先把它所在的那一批拉下来 */
+  const ensureLoaded = useCallback(
+    async (index: number) => {
+      const view = dataRef.current;
+      if (!view) return;
+      if (index < view.questions.length) return;
+      const size = view.window?.limit || 33;
+      await loadPage(Math.floor(index / size) * size);
+    },
+    [loadPage],
   );
 
   const setQuestionStatus = useCallback((qid: number, status: DraftStatus) => {
@@ -223,7 +283,7 @@ export default function PracticePage() {
     versionsRef.current = nextVersions;
     serverDraftsRef.current = nextServer;
     setAnswers(nextAnswers);
-    setIdx(Math.min(Math.max(data.session.lastPosition, 1), Math.max(data.questions.length, 1)) - 1);
+    setIdx(Math.min(Math.max(data.session.lastPosition, 1), Math.max(data.total ?? data.questions.length, 1)) - 1);
     syncTimer(data.timer);
     setInitialized(true);
 
@@ -306,10 +366,33 @@ export default function PracticePage() {
 
   useEffect(() => {
     if (!data) return;
-    if (data.session.status === 'abandoned' || (data.session.status === 'completed' && data.questions.length > 0)) {
+    if (data.session.status === 'abandoned') {
       navigate('/records', { replace: true });
+      return;
+    }
+    // 已提交就去看复盘（不要落到记录列表）；
+    if (data.session.status === 'completed' && data.questions.length > 0) {
+      navigate(`/records/${sessionId}`, { replace: true });
     }
   }, [data, navigate, sessionId]);
+
+  // 渐进式加载：已经翻到这一批最后几道（剩 5 道）才去拉下一批，不在中间预取
+  useEffect(() => {
+    if (!data) return;
+    const total = data.total ?? data.questions.length;
+    const loaded = data.questions.length;
+    if (loaded >= total) return;
+    if (idx < loaded - 5) return;
+    void loadPage(loaded);
+  }, [idx, data, loadPage]);
+
+  // 跳到/恢复到还没加载的题号：把那一批拉下来
+  useEffect(() => {
+    if (!data) return;
+    const total = data.total ?? data.questions.length;
+    if (idx < data.questions.length || idx >= total) return;
+    void ensureLoaded(idx);
+  }, [idx, data, ensureLoaded]);
 
   // 本题关联的知识点卡
   useEffect(() => {
@@ -448,13 +531,15 @@ export default function PracticePage() {
 
   const goTo = useCallback(
     (position: number) => {
-      if (!data) return;
-      const target = Math.min(Math.max(1, position), data.questions.length) - 1;
+      if (!dataRef.current) return;
+      const total = dataRef.current.total ?? dataRef.current.questions.length;
+      const target = Math.min(Math.max(1, position), Math.max(total, 1)) - 1;
       flushScheduledSave();
       setIdx(target);
+      void ensureLoaded(target);
       window.scrollTo({ top: 0, behavior: 'auto' });
     },
-    [data, flushScheduledSave],
+    [ensureLoaded, flushScheduledSave],
   );
 
   const selectOption = (optionId: number) => {
@@ -481,10 +566,22 @@ export default function PracticePage() {
 
   const unansweredCount = useMemo(() => {
     if (!data) return 0;
+    const items = data.index ?? [];
     if (data.session.feedback === 'whole_paper') {
+      // 整卷/漫游：按服务端给的全卷索引算（渐进加载时也只算还没答的）
+      if (items.length > 0) {
+        return items.filter((item) => !item.answered && (answers[item.id] ?? []).length === 0).length;
+      }
       return data.questions.filter((q) => (answers[q.id] ?? []).length === 0).length;
     }
+    if (items.length > 0) return items.filter((item) => !item.submitted).length;
     return data.questions.filter((q) => !q.submitted).length;
+  }, [data, answers]);
+
+  /** 答题卡用全卷占位：没加载到的题只画题号，点进去再拉那一批 */
+  const sheetQuestions = useMemo<PracticeQuestion[]>(() => {
+    if (!data) return [];
+    return buildSheetQuestions(data.questions, data.index, answers);
   }, [data, answers]);
 
   async function flushAllDrafts() {
@@ -573,7 +670,7 @@ export default function PracticePage() {
   async function handleNext() {
     if (!data || !current) return;
     const perQuestion = data.session.feedback === 'per_question';
-    const isLast = current.position >= data.questions.length;
+    const isLast = current.position >= (data.total ?? data.questions.length);
     if (perQuestion && !current.submitted && (answersRef.current[current.id] ?? []).length > 0) {
       await submitCurrentQuestion();
       return;
@@ -703,6 +800,20 @@ export default function PracticePage() {
     );
   }
   if (!data || !current) {
+    if (data && (data.total ?? 0) > data.questions.length) {
+      // 题号已经跳过去了，正在拉这一批题
+      return (
+        <div className="app-bg">
+          <div className="app-shell-raised min-h-dvh">
+            <div className="space-y-2.5 px-3 py-3">
+              <div className="app-card">
+                <LoadingState lines={6} />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="app-bg">
         <div className="app-shell-raised min-h-dvh">
@@ -739,7 +850,7 @@ export default function PracticePage() {
 
   const timerDisplay = fmtDuration(elapsed);
   const firstQuestion = current.position <= 1;
-  const total = data.questions.length;
+  const total = data.total ?? data.questions.length;
 
   return (
     <div className="app-bg">
@@ -1120,9 +1231,7 @@ export default function PracticePage() {
           <AnswerCard
             open={cardOpen}
             onClose={() => setCardOpen(false)}
-            questions={data.questions.map((question) =>
-              question.submitted ? question : { ...question, draft: answers[question.id] ?? question.draft },
-            )}
+            questions={sheetQuestions}
             currentId={current.id}
             reveal={session.feedback === 'per_question' || session.status === 'completed'}
             onJump={(position) => goTo(position)}
