@@ -33,32 +33,32 @@
 
 <table>
   <tr>
-    <td align="center"><sub>试卷列表</sub></td>
+    <td align="center"><sub>试卷 · 练习设置</sub></td>
     <td align="center"><sub>答题</sub></td>
   </tr>
   <tr>
-    <td><img src="readme/01-home.png" alt="试卷列表" width="600" /></td>
-    <td><img src="readme/02-practice.png" alt="答题" width="600" /></td>
+    <td><a href="readme/01-papers.jpg"><img src="readme/01-papers.jpg" alt="试卷与练习设置" width="340" /></a></td>
+    <td><a href="readme/02-practice.jpg"><img src="readme/02-practice.jpg" alt="答题" width="340" /></a></td>
   </tr>
   <tr>
     <td align="center"><sub>复盘</sub></td>
     <td align="center"><sub>解析与标注</sub></td>
   </tr>
   <tr>
-    <td><img src="readme/03-result.png" alt="复盘" width="600" /></td>
-    <td><img src="readme/04-analysis.png" alt="解析与标注" width="600" /></td>
+    <td><a href="readme/03-result.jpg"><img src="readme/03-result.jpg" alt="复盘" width="340" /></a></td>
+    <td><a href="readme/04-analysis.jpg"><img src="readme/04-analysis.jpg" alt="解析与标注" width="340" /></a></td>
   </tr>
   <tr>
     <td align="center"><sub>漫游组卷</sub></td>
-    <td align="center"><sub>背诵</sub></td>
+    <td align="center"><sub>逐题反馈与自评</sub></td>
   </tr>
   <tr>
-    <td><img src="readme/06-roam.png" alt="漫游" width="600" /></td>
-    <td><img src="readme/07-study.png" alt="背诵" width="600" /></td>
+    <td><a href="readme/06-roam.jpg"><img src="readme/06-roam.jpg" alt="漫游组卷" width="340" /></a></td>
+    <td><a href="readme/05-feedback.jpg"><img src="readme/05-feedback.jpg" alt="逐题反馈与自评" width="340" /></a></td>
   </tr>
 </table>
 
-截图都放在 [`readme/`](readme/README.md)，文件名按那里列的上传即可。
+点图可看原图；截图都在 [`readme/`](readme/README.md)，新图按那里列的文件名往里放就行。
 
 <details>
 <summary><b>快捷键说明</b></summary>
