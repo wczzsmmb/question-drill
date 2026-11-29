@@ -11,7 +11,7 @@
 | `02-practice.png` | 答题页（手机或桌面） |
 | `03-result.png` | 复盘页 |
 | `04-analysis.png` | 解析与标注 |
-| `05-answer-card.png` | 答题卡（手机抽屉） |
+| `05-answer-card.png` | 答题卡（手机抽屉）—— 可选，README 主表里没放 |
 | `06-roam.png` | 漫游组卷 |
 | `07-study.png` | 背诵卡 |
 
