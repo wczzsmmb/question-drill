@@ -2,7 +2,7 @@
   <img src="logo.svg" width="112" />
   <h1>刷题 · Question Drill</h1>
   <p><b>一款支持整卷练习、逐题作答、漫游组卷和背诵卡复习的题库工具</b></p>
-  <p><a href="#特性">特性</a> · <a href="#快速开始">快速开始</a> · <a href="#漫游">漫游</a> · <a href="#定制开发">定制开发</a></p>
+  <p><a href="#特性">特性</a> · <a href="#快速开始">快速开始</a> · <a href="#界面">界面</a> · <a href="#许可">许可</a></p>
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white">
   <img alt="Vite" src="https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite&logoColor=white">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-7-3178C6?style=flat-square&logo=typescript&logoColor=white">
@@ -82,41 +82,6 @@ npm run build && npm start
 设置页可逐项改键，占用冲突会提示；整份键位能当 JSON 导入导出。只在练习页和背诵页生效，输入框和弹窗里让路。
 
 </details>
-
-## 漫游
-
-条件随便叠，命中的题随机抽成长卷，做题、交卷、复盘跟整卷一样。
-
-| 条件 | 说明 |
-| --- | --- |
-| 错题次数 / 未练过 / 自评 | 按错的次数、有没有作答过、理/侥/不会筛 |
-| 平衡作答 | 作答次数少的先来，此时自动按次数升序 |
-| 加权 | 命中规则 ×2 / ×3 / ×5 / ×10，多条命中倍数连乘，只改概率不改范围 |
-| 知识点卡 | 每 3 / 5 / 10 题插 1 张，翻面自评「不会 / 模糊 / 掌握」，不判分 |
-| 题集 / 套卷 / 题型 / 收藏 | 想只刷第一套、只刷多选、只刷收藏，各加一条就行 |
-
-每组默认 33 题，做完可以「再来 33 题」接着编号，同一份卷子、同一套计时；条件连同计时和题序都存在本地，能存成预设。交卷按**已答**算分，未答不进分母。
-
-## 定制开发
-
-需要 Node `>= 20`。
-
-```bash
-npm install          # workspace，server + client 一起装
-npm run dev          # 后端 8787 + 前端 5173
-npm run build        # 生产构建
-npm start            # 单进程起服务
-npm test             # Vitest 服务层测试
-npm run typecheck    # 前后端类型检查
-npm run e2e          # Playwright 主流程
-```
-
-```
-client/    React 19 + Vite + Tailwind + KaTeX，pages 就是各个页面
-server/    Fastify + Zod + better-sqlite3(WAL)，routes 出接口、services 出逻辑
-tools/     题库导入、解析、截图、图标、部署脚本
-readme/    文档截图
-```
 
 ## 许可
 
