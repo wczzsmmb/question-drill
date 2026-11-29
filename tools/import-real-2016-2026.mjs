@@ -92,6 +92,8 @@ function snapshotOf(db, questionId) {
     allowOptionShuffle: !!question.allow_option_shuffle,
     defaultAnalysis: question.default_analysis,
     defaultAnalysisVersion: question.default_analysis_version,
+    blankCount: Number(question.blank_count ?? 0),
+    blankAnswer: JSON.parse(question.blank_answer || '[]'),
     options: options.map((option) => ({
       id: option.id,
       label: option.label,

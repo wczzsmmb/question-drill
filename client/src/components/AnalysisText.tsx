@@ -1,5 +1,6 @@
 import { useRef, type MouseEvent } from 'react';
 import { cn } from '../lib/cn';
+import { MathText } from './MathText';
 import type { Annotation, SemanticRole } from '../types';
 import { SEMANTIC_ROLES, SEMANTIC_ROLE_LABELS } from '../types';
 
@@ -44,6 +45,21 @@ export function blocksOf(text: string): string[] {
   return text.split('\n');
 }
 
+/** 围栏代码块（如 ```simplex-format）里的行：原样显示，不交给 KaTeX */
+function fencedBlocks(text: string): Set<number> {
+  const inside = new Set<number>();
+  let open = false;
+  text.split('\n').forEach((line, index) => {
+    if (/^\s*```/.test(line)) {
+      inside.add(index);
+      open = !open;
+      return;
+    }
+    if (open) inside.add(index);
+  });
+  return inside;
+}
+
 export function AnalysisText({
   text,
   source,
@@ -63,6 +79,7 @@ export function AnalysisText({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const blocks = blocksOf(text);
+  const fenced = fencedBlocks(text);
 
   function captureSelection() {
     if (!onSelect) return;
@@ -111,6 +128,7 @@ export function AnalysisText({
     >
       {blocks.map((block, index) => {
         const blockId = `p${index}`;
+        const rawBlock = fenced.has(index);
         const marks = annotations
           .filter((a) => a.status === 'active' && a.source === source && a.block_id === blockId)
           .filter((a) => displayMode !== 'none')
@@ -158,10 +176,12 @@ export function AnalysisText({
                     };
                   })()}
                 >
-                  {segment.text}
+                  {rawBlock ? segment.text : <MathText text={segment.text} />}
                 </mark>
               ) : (
-                <span key={segIndex}>{segment.text}</span>
+                <span key={segIndex}>
+                  {rawBlock ? segment.text : <MathText text={segment.text} />}
+                </span>
               ),
             )}
             {block === '' ? '\u00A0' : null}

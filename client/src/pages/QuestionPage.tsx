@@ -4,6 +4,7 @@ import { Check, ChevronLeft, Plus, Star, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
+import { MathText, hasMathText } from '../components/MathText';
 import { Button } from '../components/ui/button';
 import { Input, Select } from '../components/ui/form-controls';
 import { ConfirmDialog } from '../components/ui/responsive-dialog';
@@ -127,6 +128,8 @@ export default function QuestionPage() {
   }
 
   const { admin, history, allKps } = data;
+  // 填空题：type 仍然是 single，靠 blankCount 判断；老数据没有这个字段时退回看题干下划线
+  const fillLike = (admin.blankCount ?? 0) > 0 || (draft.options.length === 0 && /_{2,}/.test(draft.stem));
   const correctLabels = draft.options
     .map((option, index) => (option.isCorrect ? String.fromCharCode(65 + index) : ''))
     .filter(Boolean)
@@ -215,13 +218,22 @@ export default function QuestionPage() {
   async function save() {
     if (!draft) return;
     const pending = baseline ? (JSON.parse(baseline) as Draft) : draft;
-    if (draft.type === 'single' && draft.options.filter((option) => option.isCorrect).length !== 1) {
-      setMessage('单选题需要且只有一个正确选项');
-      return;
+    // 填空题没有选项，不参与选择题的选项校验
+    if (fillLike && draft.options.length === 0) {
+      if (!draft.stem.trim()) {
+        setMessage('题干不能为空');
+        return;
+      }
     }
-    if (draft.options.some((option) => !option.content.trim())) {
-      setMessage('选项内容不能为空');
-      return;
+    if (!fillLike || draft.options.length > 0) {
+      if (draft.type === 'single' && draft.options.filter((option) => option.isCorrect).length !== 1) {
+        setMessage('单选题需要且只有一个正确选项');
+        return;
+      }
+      if (draft.options.some((option) => !option.content.trim())) {
+        setMessage('选项内容不能为空');
+        return;
+      }
     }
     if (!draft.stem.trim()) {
       setMessage('题干不能为空');
@@ -342,7 +354,7 @@ export default function QuestionPage() {
             {admin.paper.fullName} · 第 {admin.number} 题
           </h1>
           <p className="truncate text-meta tabular-nums text-muted-foreground">
-            {draft.type === 'single' ? '单选题' : '多选题'}
+            {fillLike ? '填空题' : draft.type === 'single' ? '单选题' : '多选题'}
             {latest ? ` · 最近 ${fmtDateTime(latest.answeredAt)}` : ' · 还没作答过'}
           </p>
         </div>
@@ -401,11 +413,27 @@ export default function QuestionPage() {
             className="min-h-0 rounded-lg border-border text-label leading-6"
             aria-label="题干"
           />
+          {hasMathText(draft.stem) ? (
+            <div className="mt-2 rounded-lg border border-dashed border-border px-3 py-2">
+              <div className="text-meta text-muted-foreground">公式预览</div>
+              <MathText as="div" text={draft.stem} className="reading-sm mt-1" />
+            </div>
+          ) : null}
 
           <div className="mt-3 flex items-center justify-between gap-3">
             <span className="text-label font-medium text-foreground">选项</span>
-            <span className="text-meta tabular-nums text-muted-foreground">正确答案 {correctLabels || '—'}</span>
+            <span className="text-meta tabular-nums text-muted-foreground">
+              {draft.options.length > 0 ? `正确答案 ${correctLabels || '—'}` : '填空题无选项'}
+            </span>
           </div>
+          {draft.options.length === 0 ? (
+            <p className="mt-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-label leading-6 text-muted-foreground">
+              填空题在题干里用 ______ 表示空位，答题页会原位换成输入框；参考答案：
+              <span className="text-foreground">
+                {(admin.blankAnswer ?? []).filter((item) => item.trim()).join('；') || '未设置'}
+              </span>
+            </p>
+          ) : null}
           <div className="mt-2 space-y-2">
             {draft.options.map((option, index) => (
               <div key={option.id ?? `new-${index}`} className="flex items-center gap-2">
@@ -492,6 +520,12 @@ export default function QuestionPage() {
             aria-label="解析"
             placeholder="写下这道题的解析"
           />
+          {hasMathText(draft.analysis) ? (
+            <div className="mt-2 rounded-lg border border-dashed border-border px-3 py-2">
+              <div className="text-meta text-muted-foreground">公式预览</div>
+              <MathText as="div" text={draft.analysis} className="reading-sm mt-1" />
+            </div>
+          ) : null}
         </section>
 
         <section className="app-card">

@@ -1,4 +1,4 @@
-import type { PracticeIndexItem, PracticeQuestion } from '../types';
+import type { AnswerValue, PracticeIndexItem, PracticeQuestion } from '../types';
 
 /**
  * 答题卡用的题号列表。
@@ -8,32 +8,39 @@ import type { PracticeIndexItem, PracticeQuestion } from '../types';
 export function buildSheetQuestions(
   loaded: PracticeQuestion[],
   index: PracticeIndexItem[] | undefined,
-  answers: Record<number, number[]> = {},
+  answers: Record<number, AnswerValue> = {},
 ): PracticeQuestion[] {
   const withLocal = (question: PracticeQuestion) =>
     question.submitted ? question : { ...question, draft: answers[question.id] ?? question.draft };
 
-  if (!index || index.length === 0) return loaded.map(withLocal);
+  const questionItems = (index ?? []).filter((item) => item.kind !== 'card');
+  if (questionItems.length === 0) return loaded.map(withLocal);
 
   const byId = new Map(loaded.map((question) => [question.id, question]));
-  return index.map((item) => {
-    const question = byId.get(item.id);
-    if (question) return withLocal(question);
+  const items: PracticeQuestion[] = [];
+  for (const item of questionItems) {
+    const question = item.id === null ? undefined : byId.get(item.id);
+    if (question) {
+      items.push(withLocal(question));
+      continue;
+    }
+    if (item.id === null || item.questionId === null) continue;
     const draft = answers[item.id] ?? [];
-    return {
+    items.push({
       id: item.id,
       questionId: item.questionId,
       position: item.position,
       originalNumber: item.position,
       sourcePaperId: 0,
       sourcePaperName: '',
-      type: item.type,
+      type: item.type ?? 'single',
       score: 0,
       stem: '',
       imageUrl: null,
       allowOptionShuffle: false,
       options: [],
       optionOrder: 'original',
+      blankCount: item.blankCount ?? 0,
       submitted: item.submitted,
       submittedAt: null,
       draft,
@@ -49,6 +56,12 @@ export function buildSheetQuestions(
       reveal: item.result !== null,
       result: item.result,
       answer: draft,
-    } satisfies PracticeQuestion;
-  });
+    });
+  }
+  return items;
+}
+
+/** 答题卡里的知识点卡：只显示题号，不参与对错统计 */
+export function sheetCards(index: { kind: 'question' | 'card'; position: number }[] | undefined) {
+  return (index ?? []).filter((item) => item.kind === 'card').map((item) => item.position);
 }

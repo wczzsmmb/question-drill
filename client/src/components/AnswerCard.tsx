@@ -7,6 +7,8 @@ export function AnswerCard({
   open,
   onClose,
   questions,
+  cards,
+  currentPosition,
   currentId,
   reveal,
   onJump,
@@ -18,6 +20,9 @@ export function AnswerCard({
   open: boolean;
   onClose: () => void;
   questions: PracticeQuestion[];
+  /** 混在里面的知识点卡题号（漫游才有） */
+  cards?: number[];
+  currentPosition?: number;
   currentId: number;
   reveal: boolean;
   onJump: (position: number) => void;
@@ -26,7 +31,7 @@ export function AnswerCard({
   onRequestComplete?: () => void;
   busy?: boolean;
 }) {
-  const current = questions.find((question) => question.id === currentId) ?? questions[0];
+  const current = questions.find((question) => question.id === currentId) ?? questions[0] ?? null;
   const counts = answerCounts(questions, reveal);
   const footerAction =
     feedback === 'whole_paper' && onRequestSubmitPaper ? (
@@ -60,7 +65,9 @@ export function AnswerCard({
       <div className="pb-1">
         <AnswerSheet
           questions={questions}
-          currentId={current.id}
+          cards={cards}
+          currentPosition={currentPosition}
+          currentId={current?.id ?? 0}
           reveal={reveal}
           onJump={(position) => {
             onJump(position);

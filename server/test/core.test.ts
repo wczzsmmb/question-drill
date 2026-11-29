@@ -394,12 +394,22 @@ describe('解析、标注与卡片', () => {
 
     const dueCard = cards.body.items.find((c: any) => c.title === '新发展理念');
     expect(dueCard.review.due).toBe(true);
+    // 掌握一次：升到熟练档 1（间隔 1 天），到期日往后推
     const review = await api(ctx, 'POST', `/api/cards/${dueCard.id}/review`, { rating: 'good' });
     expect(review.status).toBe(200);
-    expect(review.body.intervalDays).toBeGreaterThan(0);
-    expect(new Date(review.body.nextDueAt).getTime()).toBeGreaterThan(Date.now());
+    expect(review.body.review.level).toBe(1);
+    expect(review.body.review.days).toBeGreaterThan(0);
+    expect(new Date(review.body.review.dueAt).getTime()).toBeGreaterThan(Date.now());
     const reviewed = await api(ctx, 'GET', `/api/cards/${dueCard.id}`);
-    expect(reviewed.body.reviews.length).toBeGreaterThanOrEqual(2);
+    expect(reviewed.body.reviews.length).toBeGreaterThanOrEqual(1);
+    expect(reviewed.body.review.level).toBe(1);
+    // 同一天再点掌握不重复计成功，档位不动
+    const again = await api(ctx, 'POST', `/api/cards/${dueCard.id}/review`, { rating: 'good' });
+    expect(again.body.review.level).toBe(1);
+    // 只点下一张：不动档位与到期日
+    const seen = await api(ctx, 'POST', `/api/cards/${dueCard.id}/review`, { rating: 'seen' });
+    expect(seen.body.review.level).toBe(1);
+    expect(seen.body.review.dueAt).toBe(again.body.review.dueAt);
 
     // 背诵复习不改变错题
     const beforeMistakes = await api(ctx, 'GET', '/api/mistakes');

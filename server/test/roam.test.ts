@@ -29,16 +29,29 @@ async function preview(query: string) {
   return (result.body as { total: number }).total;
 }
 
+async function previewBoth(query: string) {
+  const result = await api(ctx, 'GET', `/api/roam/preview${query}`);
+  expect(result.status).toBe(200);
+  return result.body as { total: number; cards: number };
+}
+
 describe('漫游', () => {
   it('一次只返回 33 题，按 offset 取下一批，索引覆盖整卷', async () => {
     const created = await startRoam();
     const first = await api(ctx, 'GET', `/api/practice-sessions/${created.id}?offset=0&limit=33`);
     expect(first.status).toBe(200);
     expect(first.body.questions).toHaveLength(33);
-    expect(first.body.window).toEqual({ offset: 0, limit: 33, total: 66 });
-    expect(first.body.total).toBe(66);
-    expect(first.body.index).toHaveLength(66);
+    // 一次一组：默认只抽 33 题
+    expect(first.body.window).toEqual({ offset: 0, limit: 33, total: 33 });
+    expect(first.body.total).toBe(33);
+    expect(first.body.index).toHaveLength(33);
     expect(first.body.session.scope).toBe('roam');
+
+    // 再做一组：追加 33 题，编号接着往后排
+    const appended = await api(ctx, 'POST', `/api/practice-sessions/${created.id}/append`, { count: 33 });
+    expect(appended.status).toBe(200);
+    expect(appended.body.added).toBe(33);
+    expect(appended.body.view.total).toBe(66);
 
     const second = await api(ctx, 'GET', `/api/practice-sessions/${created.id}?offset=33&limit=33`);
     expect(second.body.questions).toHaveLength(33);
@@ -46,9 +59,13 @@ describe('漫游', () => {
     const firstPositions = new Set(first.body.questions.map((q: { position: number }) => q.position));
     expect(second.body.questions.some((q: { position: number }) => firstPositions.has(q.position))).toBe(false);
 
-    // 不传 limit 时保持原来的整卷返回，老调用方不受影响
+    // 不传 limit 时返回这一组全部（含追加）
     const whole = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);
     expect(whole.body.questions).toHaveLength(66);
+
+    // 池子只有 66 题，再追加就该报满了
+    const empty = await api(ctx, 'POST', `/api/practice-sessions/${created.id}/append`, { count: 33 });
+    expect(empty.status).toBe(400);
   });
 
   it('随时交卷：满分只算答过的题，正确率按已答计算', async () => {
@@ -81,7 +98,7 @@ describe('漫游', () => {
     expect(result.status).toBe(200);
     expect(result.body.session.correctCount).toBe(0);
     expect(result.body.session.wrongCount).toBe(1);
-    expect(result.body.session.total).toBe(66);
+    expect(result.body.session.total).toBe(33);
   });
 
   it('筛选条件可叠加：题集 + 题型 + 错题次数，预览数一致', async () => {
@@ -119,7 +136,48 @@ describe('漫游', () => {
     const roam = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);
     expect(roam.body.total).toBe(1);
     expect(roam.body.session.title).toContain('漫游');
-    expect(roam.body.session.title).toContain('单选');
+    // 标题有长度上限，长条件会被截断成「…」
+    expect(roam.body.session.title.length).toBeLessThanOrEqual(22);
+  });
+
+  it('知识点卡挂在题集上时也能混进漫游（不依赖题目关联）', async () => {
+    const db = ctx.holder.db;
+    const at = new Date().toISOString();
+    // 只放卡、没有题的题集：卡直接挂 collection_id，跟任何题目都没有 card_questions 关联
+    const deckId = Number(
+      db
+        .prepare(
+          `INSERT INTO collections (name, year, publisher, description, is_demo, sort_order, created_at)
+           VALUES ('只放卡的题集', 2026, '', '', 0, 99, ?)`,
+        )
+        .run(at).lastInsertRowid,
+    );
+    const insertCard = db.prepare(
+      `INSERT INTO cards (type, title, front, back, cloze_text, compare, collection_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '', '[]', ?, ?, ?)`,
+    );
+    insertCard.run('qa', '卡一', '正面一', '背面一', deckId, at, at);
+    insertCard.run('qa', '卡二', '正面二', '背面二', deckId, at, at);
+
+    // 没指定卡的来源题集时，这类卡不算进漫游
+    const withoutScope = await previewBoth('?cards=1&cardEvery=5');
+    expect(withoutScope.total).toBe(66);
+
+    // 指定了来源题集就按 cards.collection_id 直接命中
+    const withScope = await previewBoth(`?cards=1&cardEvery=5&cardCollectionIds=${deckId}`);
+    expect(withScope.cards).toBe(2);
+
+    // 卡型筛选同样生效
+    const withType = await previewBoth(`?cards=1&cardEvery=5&cardCollectionIds=${deckId}&cardTypes=trap`);
+    expect(withType.cards).toBe(0);
+
+    const created = await startRoam({ filter: { cards: true, cardEvery: 5, cardCollectionIds: [deckId] } });
+    const roam = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);
+    expect(roam.body.cardCount).toBe(2);
+    expect(roam.body.cards.map((card: { title: string }) => card.title).sort()).toEqual(['卡一', '卡二']);
+    // 卡和题共用一个题号：33 题 + 2 张卡
+    expect(roam.body.total).toBe(35);
+    expect(roam.body.items.filter((item: { kind: string }) => item.kind === 'card')).toHaveLength(2);
   });
 
   it('错题来源只包含错过的题', async () => {
@@ -144,5 +202,39 @@ describe('漫游', () => {
     const roam = await api(ctx, 'GET', `/api/practice-sessions/${created.id}?offset=0&limit=33`);
     expect(roam.body.total).toBe(1);
     expect(roam.body.questions[0].questionId).toBe(target.questionId);
+  });
+
+  it('加权规则会明显改变抽中的题（单选 ×1000）', async () => {
+    const created = await startRoam({ filter: { weights: [{ kind: 'type', type: 'single', factor: 1000 }] } });
+    const roam = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);
+    const types = (roam.body.questions as { type: string }[]).map((question) => question.type);
+    expect(types).toHaveLength(33);
+    // 题库里只有 32 道单选，加权后几乎全被抽走
+    expect(types.filter((type) => type === 'single').length).toBeGreaterThanOrEqual(30);
+
+    // 同一题库不加权时不会这么偏
+    const plain = await startRoam({ filter: {} });
+    const plainView = await api(ctx, 'GET', `/api/practice-sessions/${plain.id}`);
+    const plainSingle = (plainView.body.questions as { type: string }[]).filter((question) => question.type === 'single').length;
+    expect(plainSingle).toBeLessThan(30);
+  });
+
+  it('倍数 1 或空规则等于没加，不影响抽样', async () => {
+    const created = await startRoam({ filter: { weights: [{ kind: 'type', type: 'single', factor: 1 }] } });
+    const roam = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);
+    expect(roam.body.questions).toHaveLength(33);
+  });
+
+  it('加权抽完之后可以继续追加，且不会重复出题', async () => {
+    const created = await startRoam({ filter: { weights: [{ kind: 'type', type: 'multi', factor: 50 }] } });
+    const first = await api(ctx, 'GET', `/api/practice-sessions/${created.id}?offset=0&limit=33`);
+    const firstIds = (first.body.questions as { questionId: number }[]).map((question) => question.questionId);
+    const appended = await api(ctx, 'POST', `/api/practice-sessions/${created.id}/append`, { count: 33 });
+    expect(appended.status).toBe(200);
+    const all = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);
+    const allIds = (all.body.questions as { questionId: number }[]).map((question) => question.questionId);
+    expect(new Set(allIds).size).toBe(allIds.length);
+    expect(allIds.length).toBe(66);
+    expect(firstIds.every((id) => allIds.includes(id))).toBe(true);
   });
 });

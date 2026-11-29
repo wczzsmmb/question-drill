@@ -1,8 +1,11 @@
+import type { AnswerValue } from '../types';
+
 export interface PendingDraft {
   key: string;
   sessionId: number;
   sessionQuestionId: number;
-  answer: number[];
+  /** 选择/判断题是 number[]，填空题是 string[] */
+  answer: AnswerValue;
   expectedDraftVersion: number;
   position: number;
   savedAt: string;

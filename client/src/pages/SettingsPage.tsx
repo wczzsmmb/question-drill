@@ -23,6 +23,19 @@ import {
   type HeaderTargetKind,
 } from '../lib/headerDisplay';
 import { useNow } from '../hooks/use-now';
+import { readShortcuts, writeShortcuts } from '../hooks/use-shortcuts';
+import {
+  ALL_SHORTCUT_ACTIONS,
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_LABELS,
+  keyLabel,
+  normalizeKey,
+  parseShortcutMap,
+  serializeShortcutMap,
+  shortcutOwner,
+  type ShortcutAction,
+  type ShortcutMap,
+} from '../lib/shortcuts';
 import { cn } from '../lib/cn';
 import { playConfirm, setSoundEnabled } from '../lib/sfx';
 
@@ -38,6 +51,9 @@ const TIMER_PRESETS = [20, 25, 30, 40];
 export function SettingsContent({ compact = false }: { compact?: boolean }) {
   const { settings, update, setFontSize, readingFont, readingBold, setReadingFont, setReadingBold } = useSettings();
   const { show } = useToast();
+  const [shortcutMap, setShortcutMap] = useState<ShortcutMap>(() => readShortcuts());
+  const [recording, setRecording] = useState<ShortcutAction | null>(null);
+  const [shortcutEditor, setShortcutEditor] = useState<string | null>(null);
   const [backups, setBackups] = useState<BackupManifest[]>([]);
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState<Error | null>(null);
@@ -189,6 +205,38 @@ export function SettingsContent({ compact = false }: { compact?: boolean }) {
     } finally {
       setBackupBusy(false);
     }
+  }
+
+  // 录制快捷键：点「改」后按下一个键就绑定；Esc 取消；被别的动作占用就把它清空
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        setRecording(null);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = normalizeKey(event.key);
+      if (!key) return;
+      const owner = shortcutOwner(shortcutMap, recording, key);
+      const next: ShortcutMap = { ...shortcutMap, [recording]: key };
+      if (owner) {
+        next[owner] = '';
+        show(`「${keyLabel(key)}」原来属于「${SHORTCUT_LABELS[owner]}」，已解绑`, 'error');
+      }
+      setShortcutMap(next);
+      writeShortcuts(next);
+      setRecording(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [recording, shortcutMap, show]);
+
+  function applyShortcutMap(next: ShortcutMap) {
+    setShortcutMap(next);
+    writeShortcuts(next);
   }
 
   const optionButton = (active: boolean) =>
@@ -423,6 +471,45 @@ export function SettingsContent({ compact = false }: { compact?: boolean }) {
           </div>
         </Group>
 
+        <Group
+          title="快捷键"
+          action={
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="secondary" className="h-7 px-2.5" onClick={() => applyShortcutMap({ ...DEFAULT_SHORTCUTS })}>
+                恢复默认
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-7 px-2.5"
+                onClick={() => setShortcutEditor(serializeShortcutMap(shortcutMap))}
+              >
+                导入 / 导出
+              </Button>
+            </div>
+          }
+        >
+          {ALL_SHORTCUT_ACTIONS.map((action) => (
+            <Row key={action} label={SHORTCUT_LABELS[action]}>
+              <button
+                type="button"
+                onClick={() => setRecording(action)}
+                aria-label={`修改快捷键：${SHORTCUT_LABELS[action]}`}
+                className={cn(
+                  'h-8 min-w-[64px] rounded-lg border px-2.5 text-label tabular-nums transition-colors',
+                  recording === action
+                    ? 'border-foreground bg-foreground font-semibold text-background'
+                    : shortcutMap[action]
+                      ? 'border-border text-foreground hover:bg-muted/60'
+                      : 'border-dashed border-border text-muted-foreground',
+                )}
+              >
+                {recording === action ? '按键…' : keyLabel(shortcutMap[action])}
+              </button>
+            </Row>
+          ))}
+        </Group>
+
         <Group title="计时">
           <Row label="整套提醒（分钟）">
             <div className="flex items-center gap-1.5" role="group" aria-label="整套提醒分钟">
@@ -501,6 +588,47 @@ export function SettingsContent({ compact = false }: { compact?: boolean }) {
           </details>
         </Group>
       </div>
+
+      <Modal
+        open={shortcutEditor !== null}
+        onClose={() => setShortcutEditor(null)}
+        title="导入 / 导出键位"
+        footer={
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setShortcutEditor(null)} className="flex-1">
+              取消
+            </Button>
+            <Button
+              className="flex-1 font-semibold"
+              onClick={() => {
+                const parsed = parseShortcutMap(shortcutEditor ?? '');
+                if (!parsed) {
+                  show('这段内容读不出键位，需要形如 { "flip": "f", "confirm": " " }', 'error');
+                  return;
+                }
+                applyShortcutMap(parsed);
+                setShortcutEditor(null);
+                show('键位已应用', 'success');
+              }}
+            >
+              应用
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-2 pb-1">
+          <p className="text-meta leading-5 text-muted-foreground">
+            可以直接改这段文本，也可以粘贴 `export default {"{ flip: 'f' }"}` 这种 JS 片段；没写的动作回到默认键。
+          </p>
+          <Textarea
+            value={shortcutEditor ?? ''}
+            onChange={(event) => setShortcutEditor(event.target.value)}
+            spellCheck={false}
+            className="h-64 w-full rounded-lg border-border font-mono text-meta leading-5"
+            aria-label="快捷键 JSON"
+          />
+        </div>
+      </Modal>
 
       <Modal
         open={createOpen}

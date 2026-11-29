@@ -21,7 +21,38 @@ export interface QuestionInput {
   contentType?: string | null;
   tags?: string[];
   options: OptionInput[];
+  /** 填空题的空的个数；>0 时不再走选择题的选项校验 */
+  blankCount?: number;
+  /** 每空一个参考答案，长度必须等于 blankCount */
+  blankAnswer?: string[];
   knowledgePointIds?: number[];
+}
+
+function parseBlankAnswer(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item));
+}
+
+function normalizeBlank(
+  input: { blankCount?: number; blankAnswer?: string[] },
+  fallback: { count: number; answer: string[] },
+): { count: number; answer: string[] } {
+  let count: number;
+  if (input.blankCount !== undefined) {
+    count = Number(input.blankCount);
+  } else if (fallback.count > 0) {
+    count = fallback.count;
+  } else if (input.blankAnswer !== undefined) {
+    count = input.blankAnswer.length;
+  } else {
+    count = 0;
+  }
+  if (!Number.isInteger(count) || count < 0) throw badRequest('填空数量必须是非负整数');
+  const answer = input.blankAnswer !== undefined ? input.blankAnswer : count === fallback.count ? fallback.answer : [];
+  if (answer.some((item) => typeof item !== 'string')) throw badRequest('填空题参考答案必须是字符串数组');
+  if (count === 0) return { count: 0, answer: input.blankAnswer ?? [] };
+  if (answer.length !== count) throw badRequest('填空题参考答案数量必须与填空数量一致');
+  return { count, answer };
 }
 
 export function snapshotFromRow(questionId: number, db: DB): QuestionSnapshot {
@@ -36,6 +67,8 @@ export function snapshotFromRow(questionId: number, db: DB): QuestionSnapshot {
         allow_option_shuffle: number;
         default_analysis: string;
         default_analysis_version: number;
+        blank_count: number;
+        blank_answer: string;
       }
     | undefined;
   if (!q) throw notFound('题目不存在');
@@ -52,6 +85,8 @@ export function snapshotFromRow(questionId: number, db: DB): QuestionSnapshot {
     allowOptionShuffle: !!q.allow_option_shuffle,
     defaultAnalysis: q.default_analysis,
     defaultAnalysisVersion: q.default_analysis_version,
+    blankCount: Number(q.blank_count ?? 0),
+    blankAnswer: parseBlankAnswer(parseJson<unknown>(q.blank_answer, [])),
     options: options.map((o) => ({
       id: o.id,
       label: o.label,
@@ -81,7 +116,8 @@ function validateOptions(type: 'single' | 'multi', options: OptionInput[]): void
 export function createQuestion(db: DB, paperId: number, input: QuestionInput): number {
   const paper = db.prepare('SELECT id FROM papers WHERE id = ?').get(paperId);
   if (!paper) throw notFound('试卷不存在');
-  validateOptions(input.type, input.options);
+  const blank = normalizeBlank(input, { count: 0, answer: [] });
+  if (blank.count === 0) validateOptions(input.type, input.options);
   let number = input.number;
   if (!number) {
     const row = db
@@ -99,8 +135,9 @@ export function createQuestion(db: DB, paperId: number, input: QuestionInput): n
     const info = db
       .prepare(
         `INSERT INTO questions (paper_id, number, type, stem, image_url, default_analysis, default_analysis_version,
-          score, allow_option_shuffle, study_requirement, content_type, tags, current_version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          score, allow_option_shuffle, study_requirement, content_type, tags, current_version, created_at, updated_at,
+          blank_count, blank_answer)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
       )
       .run(
         paperId,
@@ -116,6 +153,8 @@ export function createQuestion(db: DB, paperId: number, input: QuestionInput): n
         JSON.stringify(input.tags ?? []),
         at,
         at,
+        blank.count,
+        JSON.stringify(blank.answer),
       );
     const qid = Number(info.lastInsertRowid);
     input.options.forEach((o, index) => {
@@ -150,6 +189,8 @@ export function updateQuestion(db: DB, id: number, input: Partial<QuestionInput>
         default_analysis: string;
         default_analysis_version: number;
         current_version: number;
+        blank_count: number;
+        blank_answer: string;
       }
     | undefined;
   if (!old) throw notFound('题目不存在');
@@ -162,7 +203,11 @@ export function updateQuestion(db: DB, id: number, input: Partial<QuestionInput>
     const options: OptionInput[] =
       input.options ??
       currentOptions.map((o) => ({ id: o.id, content: o.content, isCorrect: !!o.is_correct }));
-    validateOptions(type, options);
+    const blank = normalizeBlank(input, {
+      count: Number(old.blank_count ?? 0),
+      answer: parseBlankAnswer(parseJson<unknown>(old.blank_answer, [])),
+    });
+    if (blank.count === 0) validateOptions(type, options);
     if (input.number !== undefined && input.number !== old.number) {
       const dup = db
         .prepare('SELECT id FROM questions WHERE paper_id = ? AND number = ? AND id <> ?')
@@ -182,7 +227,7 @@ export function updateQuestion(db: DB, id: number, input: Partial<QuestionInput>
     db.prepare(
       `UPDATE questions SET number=?, type=?, stem=?, image_url=?, score=?, allow_option_shuffle=?,
         default_analysis=?, default_analysis_version=?, study_requirement=?, content_type=?, tags=?,
-        current_version=?, updated_at=? WHERE id=?`,
+        current_version=?, updated_at=?, blank_count=?, blank_answer=? WHERE id=?`,
     ).run(
       input.number ?? old.number,
       type,
@@ -197,6 +242,8 @@ export function updateQuestion(db: DB, id: number, input: Partial<QuestionInput>
       JSON.stringify(input.tags ?? parseJson<string[]>(old.tags, [])),
       nextVersion,
       at,
+      blank.count,
+      JSON.stringify(blank.answer),
       id,
     );
 
@@ -302,6 +349,8 @@ export function getQuestionAdmin(db: DB, id: number) {
     ...q,
     defaultAnalysis: q.default_analysis,
     defaultAnalysisVersion: q.default_analysis_version,
+    blankCount: Number(q.blank_count ?? 0),
+    blankAnswer: parseBlankAnswer(parseJson<unknown>(q.blank_answer as string, [])),
     tags: parseJson<string[]>(q.tags as string, []),
     favorite: !!q.favorite,
     allow_option_shuffle: !!q.allow_option_shuffle,
@@ -452,10 +501,23 @@ export function validatePapers(db: DB, paperId?: number): {
   for (const paper of papers) {
     const qs = db
       .prepare('SELECT * FROM questions WHERE paper_id = ? ORDER BY number')
-      .all(paper.id) as { id: number; number: number; type: string; default_analysis: string }[];
+      .all(paper.id) as {
+        id: number;
+        number: number;
+        type: string;
+        default_analysis: string;
+        blank_count: number;
+      }[];
     const counts = new Map<number, number>();
     for (const q of qs) {
       counts.set(q.number, (counts.get(q.number) ?? 0) + 1);
+      if (Number(q.blank_count ?? 0) > 0) {
+        // 填空题没有选项，跳过选择题的选项/正确项校验
+        if (!q.default_analysis.trim()) {
+          issues.push({ paperId: paper.id, paperName: paper.full_name, questionId: q.id, number: q.number, level: 'warning', message: '默认解析为空' });
+        }
+        continue;
+      }
       const options = db
         .prepare('SELECT * FROM options WHERE question_id = ? ORDER BY sort_order')
         .all(q.id) as { id: number; content: string; is_correct: number }[];

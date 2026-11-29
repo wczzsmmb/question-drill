@@ -1,15 +1,17 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest, notFound, parseJson } from '../lib/http.js';
 import {
-  getReviewIntervals,
-  getReviewPolicy,
-  type ReviewHistoryEntry,
+  dayStart,
+  getLadder,
+  getStudyTimezone,
+  levelDays,
+  progressFromRow,
+  STABLE_LEVEL,
   type StoredReviewRating,
 } from './reviewPolicy.js';
 
 export type CardType = 'qa' | 'cloze' | 'compare' | 'trap';
 export type CardRating = 'again' | 'hard' | 'good';
-export { getReviewIntervals as getCardIntervals } from './reviewPolicy.js';
 
 export interface CompareItem {
   label: string;
@@ -83,10 +85,12 @@ function cardBase(db: DB, row: Record<string, unknown>) {
        WHERE cq.card_id=? ORDER BY p.id, q.number`,
     )
     .all(row.id);
-  const lastReview = db
-    .prepare('SELECT rating, reviewed_at, next_due_at, interval_days FROM card_reviews WHERE card_id=? ORDER BY id DESC LIMIT 1')
-    .get(row.id) as { rating: string; reviewed_at: string; next_due_at: string; interval_days: number } | undefined;
-  const nextDue = lastReview?.next_due_at ?? null;
+  const progressRow = db.prepare('SELECT * FROM card_progress WHERE card_id = ?').get(row.id) as
+    | Record<string, unknown>
+    | undefined;
+  const progress = progressRow ? progressFromRow(progressRow) : null;
+  const ladder = getLadder(db);
+  const nextDue = progress?.dueAt ?? null;
   const needsUpdate = (() => {
     if (!row.source_question_id || !row.source_analysis_version) return false;
     if (!['analysis', 'annotation', 'question'].includes(String(row.source_kind))) return false;
@@ -115,17 +119,20 @@ function cardBase(db: DB, row: Record<string, unknown>) {
     knowledgePoints,
     questions,
     review: {
-      lastRating: lastReview?.rating ?? null,
-      lastReviewedAt: lastReview?.reviewed_at ?? null,
+      lastRating: progress?.lastRating ?? null,
+      lastReviewedAt: progress?.lastRatedAt ?? null,
       nextDueAt: nextDue,
-      intervalDays: lastReview?.interval_days ?? null,
+      intervalDays: progress ? levelDays(progress.level, ladder) : null,
+      /** 成熟度档位：0 待确认；>=3 较稳 */
+      level: progress?.level ?? 0,
+      stable: (progress?.level ?? 0) >= STABLE_LEVEL,
       due: !nextDue || nextDue <= nowIso(),
     },
     needsUpdate,
   };
 }
 
-function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
+export function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
   const cond: string[] = [];
   const params: unknown[] = [];
   if (filter.type && filter.type !== 'all') {
@@ -154,11 +161,12 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
   }
   if (filter.collectionId) {
     cond.push(
-      `(EXISTS (SELECT 1 FROM card_questions cq JOIN questions q ON q.id=cq.question_id JOIN papers p ON p.id=q.paper_id WHERE cq.card_id=c.id AND p.collection_id=?)
+      `(c.collection_id = ?
+       OR EXISTS (SELECT 1 FROM card_questions cq JOIN questions q ON q.id=cq.question_id JOIN papers p ON p.id=q.paper_id WHERE cq.card_id=c.id AND p.collection_id=?)
        OR EXISTS (SELECT 1 FROM card_knowledge ck JOIN question_knowledge qk ON qk.knowledge_point_id=ck.knowledge_point_id
          JOIN questions q ON q.id=qk.question_id JOIN papers p ON p.id=q.paper_id WHERE ck.card_id=c.id AND p.collection_id=?))`,
     );
-    params.push(filter.collectionId, filter.collectionId);
+    params.push(filter.collectionId, filter.collectionId, filter.collectionId);
   }
   if (filter.source === 'wrong' || filter.source === 'repeated' || filter.source === 'lucky' || filter.source === 'dontknow') {
     const having =
@@ -184,14 +192,14 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
     }
   }
   if (filter.source === 'unseen') {
-    cond.push('NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.card_id=c.id)');
+    cond.push('NOT EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id)');
   }
   if (filter.source === 'reviewed') {
-    cond.push('EXISTS (SELECT 1 FROM card_reviews r WHERE r.card_id=c.id)');
+    cond.push('EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id)');
   }
   if (filter.source === 'due') {
     cond.push(
-      `COALESCE((SELECT r.next_due_at FROM card_reviews r WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1), '1970-01-01') <= ?`,
+      `EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id AND COALESCE(p.due_at, '1970-01-01') <= ?)`,
     );
     params.push(nowIso());
   }
@@ -204,6 +212,10 @@ function cardWhere(filter: CardFilter): { sql: string; params: unknown[] } {
   return { sql: cond.length ? `WHERE ${cond.join(' AND ')}` : '', params };
 }
 
+export function cardWhereSql(filter: CardFilter) {
+  return cardWhere(filter);
+}
+
 export function listCards(db: DB, filter: CardFilter) {
   const { sql, params } = cardWhere(filter);
   const page = Math.max(filter.page ?? 1, 1);
@@ -212,9 +224,10 @@ export function listCards(db: DB, filter: CardFilter) {
     db.prepare(`SELECT COUNT(*) AS n FROM cards c ${sql}`).get(...params) as { n: number }
   ).n;
   // progress：没复习过的排最前，其余按上次复习时间从早到晚 —— 每刷一批，这批就沉到队尾，不会总卡在前面
+  // progress：没复习过的排最前，其余按成熟度到期时间从早到晚
   const orderBy =
     filter.order === 'progress'
-      ? `ORDER BY COALESCE((SELECT MAX(r.reviewed_at) FROM card_reviews r WHERE r.card_id=c.id), '') ASC, c.id ASC`
+      ? `ORDER BY COALESCE((SELECT p.due_at FROM card_progress p WHERE p.card_id=c.id), '0000') ASC, c.id ASC`
       : 'ORDER BY c.updated_at DESC, c.id DESC';
   const rows = db
     .prepare(`SELECT c.* FROM cards c ${sql} ${orderBy} LIMIT ? OFFSET ?`)
@@ -231,17 +244,20 @@ export function listCards(db: DB, filter: CardFilter) {
 export function getCard(db: DB, id: number) {
   const row = db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!row) throw notFound('背诵卡不存在');
+  // 作答流水（一次展示一条，改评级只更新同一行）
   const reviews = db
-    .prepare('SELECT * FROM card_reviews WHERE card_id=? ORDER BY id DESC LIMIT 20')
+    .prepare('SELECT * FROM card_attempts WHERE card_id=? ORDER BY answered_at DESC, id DESC LIMIT 20')
     .all(id)
     .map((r) => {
       const row = r as Record<string, unknown>;
+      const after = row.progress_after ? (JSON.parse(String(row.progress_after)) as Record<string, unknown>) : null;
       return {
         id: row.id,
-        rating: row.rating,
-        reviewedAt: row.reviewed_at,
-        nextDueAt: row.next_due_at,
-        intervalDays: row.interval_days,
+        rating: row.effective_rating,
+        reviewedAt: row.answered_at,
+        nextDueAt: (after?.dueAt as string | null) ?? null,
+        intervalDays: after ? levelDays(Number(after.level ?? 0), getLadder(db)) : null,
+        revisions: row.revisions,
       };
     });
   return { ...cardBase(db, row), reviews };
@@ -379,84 +395,65 @@ export function deleteCard(db: DB, id: number): void {
 }
 
 
-/**
- * 记录一次复习。rating 传 'seen' 表示"只是翻到下一张、没点评级"，
- * 同样计入复习次数与到期时间，具体间隔交给 reviewPolicy 决定。
- */
-export function reviewCard(db: DB, id: number, rating: StoredReviewRating) {
-  if (!['again', 'hard', 'good', 'seen'].includes(rating)) throw badRequest('复习评价无效');
-  const card = db.prepare('SELECT id FROM cards WHERE id = ?').get(id);
-  if (!card) throw notFound('背诵卡不存在');
-  const rows = db
-    .prepare('SELECT rating, interval_days FROM card_reviews WHERE card_id=? ORDER BY id DESC LIMIT 30')
-    .all(id) as { rating: string; interval_days: number | null }[];
-  const history: ReviewHistoryEntry[] = rows.map((row) => ({
-    rating: row.rating,
-    intervalDays: row.interval_days,
-  }));
-  const policy = getReviewPolicy(db);
-  const intervals = getReviewIntervals(db);
-  const reviewedAt = new Date();
-  const schedule = policy.schedule({ rating, history, intervals, now: reviewedAt });
-  db.prepare(
-    'INSERT INTO card_reviews (card_id, rating, reviewed_at, next_due_at, interval_days, prev_interval_days) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(id, rating, reviewedAt.toISOString(), schedule.nextDueAt, schedule.intervalDays, history[0]?.intervalDays ?? null);
-  return {
-    rating,
-    intervalDays: schedule.intervalDays,
-    nextDueAt: schedule.nextDueAt,
-    reviewedAt: reviewedAt.toISOString(),
-    policy: policy.name,
-    scheduleRule: intervals,
-  };
-}
-
 export interface CardProgress {
   total: number;
   unseen: number;
   reviewed: number;
   due: number;
+  stable: number;
   ratings: { again: number; hard: number; good: number };
 }
 
-/** 某筛选范围内的复习进度：未复习 / 已复习 / 到期，以及最近一次评级的分布 */
+/** 某筛选范围内的复习进度：未复习 / 已复习 / 到期 / 较稳，以及最近一次评级的分布 */
 export function cardProgress(db: DB, filter: CardFilter): CardProgress {
   const { sql, params } = cardWhere(filter);
   const row = db
     .prepare(
-      `WITH last AS (
-         SELECT r.card_id, r.rating, r.next_due_at
-         FROM card_reviews r
-         JOIN (SELECT card_id, MAX(id) AS mid FROM card_reviews GROUP BY card_id) m ON m.mid = r.id
-       )
-       SELECT COUNT(*) AS total,
-         SUM(CASE WHEN l.card_id IS NULL THEN 1 ELSE 0 END) AS unseen,
-         SUM(CASE WHEN l.card_id IS NOT NULL THEN 1 ELSE 0 END) AS reviewed,
-         SUM(CASE WHEN l.card_id IS NOT NULL AND l.next_due_at <= ? THEN 1 ELSE 0 END) AS due,
-         SUM(CASE WHEN l.rating = 'again' THEN 1 ELSE 0 END) AS again,
-         SUM(CASE WHEN l.rating = 'hard' THEN 1 ELSE 0 END) AS hard,
-         SUM(CASE WHEN l.rating = 'good' THEN 1 ELSE 0 END) AS good
-       FROM cards c LEFT JOIN last l ON l.card_id = c.id
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN p.card_id IS NULL THEN 1 ELSE 0 END) AS unseen,
+         SUM(CASE WHEN p.card_id IS NOT NULL THEN 1 ELSE 0 END) AS reviewed,
+         SUM(CASE WHEN p.card_id IS NOT NULL AND COALESCE(p.due_at, '1970-01-01') <= ? THEN 1 ELSE 0 END) AS due,
+         SUM(CASE WHEN p.level >= ? THEN 1 ELSE 0 END) AS stable,
+         SUM(CASE WHEN p.last_rating = 'again' THEN 1 ELSE 0 END) AS again,
+         SUM(CASE WHEN p.last_rating = 'hard' THEN 1 ELSE 0 END) AS hard,
+         SUM(CASE WHEN p.last_rating = 'good' THEN 1 ELSE 0 END) AS good
+       FROM cards c LEFT JOIN card_progress p ON p.card_id = c.id
        ${sql}`,
     )
-    .get(nowIso(), ...params) as Record<string, number | null>;
+    .get(nowIso(), STABLE_LEVEL, ...params) as Record<string, number | null>;
   const n = (key: string) => Number(row[key] ?? 0);
   return {
     total: n('total'),
     unseen: n('unseen'),
     reviewed: n('reviewed'),
     due: n('due'),
+    stable: n('stable'),
     ratings: { again: n('again'), hard: n('hard'), good: n('good') },
   };
 }
 
-/** 清空某筛选范围内的复习记录（卡片内容不动），返回清掉的条数 */
-export function resetCardReviews(db: DB, filter: CardFilter): { cleared: number } {
+/**
+ * 重置某筛选范围的进度：清掉成熟度档位，并让相关未完成轮次失效，
+ * 避免重置后还从旧进度续刷。卡片内容、作答历史不动。
+ */
+export function resetCardReviews(db: DB, filter: CardFilter): { cleared: number; invalidatedRounds: number } {
   const { sql, params } = cardWhere(filter);
-  const info = db
-    .prepare(`DELETE FROM card_reviews WHERE card_id IN (SELECT c.id FROM cards c ${sql})`)
-    .run(...params);
-  return { cleared: info.changes };
+  return db.transaction(() => {
+    const cleared = db
+      .prepare(`DELETE FROM card_progress WHERE card_id IN (SELECT c.id FROM cards c ${sql})`)
+      .run(...params).changes;
+    const invalidatedRounds = db
+      .prepare(
+        `UPDATE study_rounds SET invalidated_at = ?
+         WHERE completed_at IS NULL AND invalidated_at IS NULL
+           AND id IN (
+             SELECT m.round_id FROM study_round_members m
+             WHERE m.card_id IN (SELECT c.id FROM cards c ${sql})
+           )`,
+      )
+      .run(nowIso(), ...params).changes;
+    return { cleared, invalidatedRounds };
+  })();
 }
 
 export function cardStats(db: DB) {
@@ -464,22 +461,22 @@ export function cardStats(db: DB) {
   const due = (
     db
       .prepare(
-        `SELECT COUNT(*) AS n FROM cards c WHERE COALESCE(
-          (SELECT r.next_due_at FROM card_reviews r WHERE r.card_id=c.id ORDER BY r.id DESC LIMIT 1), '1970-01-01') <= ?`,
+        `SELECT COUNT(*) AS n FROM card_progress p
+         WHERE COALESCE(p.due_at, '1970-01-01') <= ?`,
       )
       .get(nowIso()) as { n: number }
   ).n;
   const reviews = db
     .prepare(
-      `SELECT rating, COUNT(*) AS n FROM card_reviews WHERE reviewed_at >= ? GROUP BY rating`,
+      `SELECT effective_rating AS rating, COUNT(*) AS n FROM card_attempts
+       WHERE effective_rating <> 'seen' AND answered_at >= ? GROUP BY effective_rating`,
     )
     .all(new Date(Date.now() - 30 * 86_400_000).toISOString()) as { rating: string; n: number }[];
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const todayStart = dayStart(new Date(), getStudyTimezone(db)).toISOString();
   const reviewedToday = (
-    db.prepare('SELECT COUNT(*) AS n FROM card_reviews WHERE reviewed_at >= ?').get(today.toISOString()) as {
-      n: number;
-    }
+    db
+      .prepare(`SELECT COUNT(*) AS n FROM card_attempts WHERE effective_rating <> 'seen' AND answered_at >= ?`)
+      .get(todayStart) as { n: number }
   ).n;
   return { total, due, reviewedToday, ratingsLast30Days: reviews };
 }

@@ -84,6 +84,7 @@ export default function HomePage() {
           defaultDuration={setup.paper.default_duration_minutes}
           kind={setup.kind}
           mistakeCount={setup.paper.mistakeCount ?? 0}
+          hasBlanks={(setup.paper.blank_count ?? 0) > 0}
           scopeLabel={setup.kind === 'mistakes' ? `${setup.paper.full_name} · 历史错题` : undefined}
         />
       ) : null}

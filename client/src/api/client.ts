@@ -14,6 +14,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
+      cache: 'no-store',
       ...init,
       headers: {
         ...(init.body ? { 'content-type': 'application/json' } : {}),

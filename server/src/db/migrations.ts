@@ -1,7 +1,12 @@
+import type { DB } from './index.js';
+import { replayCardReviews } from '../services/reviewPolicy.js';
+
 export interface Migration {
   version: number;
   name: string;
   sql: string;
+  /** 需要在同一事务里跑 JS 的数据迁移（例如回放历史评级） */
+  run?: (db: DB) => void;
 }
 
 /**
@@ -593,6 +598,135 @@ UPDATE papers
 SET full_name = name || '·' || COALESCE((SELECT c.name FROM collections c WHERE c.id = papers.collection_id), '')
 WHERE name IS NOT NULL AND name <> '';
 `,
+  },
+  {
+    version: 12,
+    name: 'practice-session-cards',
+    sql: `
+-- 漫游可以把知识点卡混进题目里，卡不判分、不记复习进度，只占一个「第几道」的位置
+CREATE TABLE practice_session_cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES practice_sessions(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  revealed_at TEXT,
+  UNIQUE(session_id, card_id)
+);
+CREATE INDEX idx_psc_session ON practice_session_cards(session_id, position);
+`,
+  },
+  {
+    version: 14,
+    name: 'card-collection',
+    sql: `
+-- 知识点卡直接挂题集：CardsPage 的「题集」筛选不再依赖 card_questions / card_knowledge 绕路
+ALTER TABLE cards ADD COLUMN collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL;
+CREATE INDEX idx_cards_collection ON cards(collection_id);
+`,
+  },
+  {
+    version: 13,
+    name: 'question-blanks',
+    sql: `
+-- 填空题仍存 type='single'，靠 blank_count > 0 识别；blank_answer 是每空参考答案的 JSON 数组。
+ALTER TABLE questions ADD COLUMN blank_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE questions ADD COLUMN blank_answer TEXT NOT NULL DEFAULT '[]';
+`,
+  },
+  {
+    version: 15,
+    name: 'mastery-scheduler',
+    sql: `
+-- 背诵调度：成熟度档位（熟练档）+ 本轮轮次 + 组会话，三者分开记
+CREATE TABLE card_progress (
+  card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+  level INTEGER NOT NULL DEFAULT 0,
+  due_at TEXT,
+  due_day TEXT,
+  last_rating TEXT CHECK(last_rating IN ('again','hard','good')),
+  last_rated_at TEXT,
+  last_success_day TEXT,
+  look_day TEXT,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  reps INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_card_progress_due ON card_progress(due_at);
+CREATE INDEX idx_card_progress_day ON card_progress(due_day);
+
+CREATE TABLE card_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  round_id INTEGER,
+  attempt_id TEXT NOT NULL,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  host TEXT NOT NULL DEFAULT 'study',
+  answered_at TEXT NOT NULL,
+  graded_at TEXT NOT NULL,
+  effective_rating TEXT NOT NULL CHECK(effective_rating IN ('again','hard','good','seen')),
+  revisions INTEGER NOT NULL DEFAULT 0,
+  stale INTEGER NOT NULL DEFAULT 0,
+  progress_before TEXT,
+  progress_after TEXT
+);
+CREATE UNIQUE INDEX idx_attempt_idem ON card_attempts(round_id, attempt_id)
+  WHERE round_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_attempt_single ON card_attempts(attempt_id)
+  WHERE round_id IS NULL;
+CREATE INDEX idx_attempt_card ON card_attempts(card_id, answered_at);
+
+CREATE TABLE study_rounds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  scope_json TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'study',
+  order_mode TEXT NOT NULL DEFAULT 'stable',
+  seed INTEGER,
+  created_at TEXT NOT NULL,
+  completed_at TEXT,
+  invalidated_at TEXT
+);
+CREATE UNIQUE INDEX idx_round_open ON study_rounds(scope_key, mode)
+  WHERE completed_at IS NULL AND invalidated_at IS NULL;
+
+CREATE TABLE study_round_members (
+  round_id INTEGER NOT NULL REFERENCES study_rounds(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  covered_at TEXT,
+  covered_rating TEXT,
+  PRIMARY KEY (round_id, card_id)
+);
+CREATE INDEX idx_members_open ON study_round_members(round_id, position);
+CREATE INDEX idx_members_covered ON study_round_members(round_id, covered_at);
+
+CREATE TABLE study_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  round_id INTEGER NOT NULL REFERENCES study_rounds(id) ON DELETE CASCADE,
+  group_size INTEGER NOT NULL DEFAULT 10,
+  shown INTEGER NOT NULL DEFAULT 0,
+  forward_count INTEGER NOT NULL DEFAULT 0,
+  lookback_count INTEGER NOT NULL DEFAULT 0,
+  since_lookback INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  finished_at TEXT,
+  finish_reason TEXT
+);
+CREATE INDEX idx_sessions_round ON study_sessions(round_id);
+
+CREATE TABLE study_session_shows (
+  session_id INTEGER NOT NULL REFERENCES study_sessions(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  shown_at TEXT NOT NULL,
+  PRIMARY KEY (session_id, card_id)
+);
+CREATE UNIQUE INDEX idx_shows_position ON study_session_shows(session_id, position);
+`,
+    run(db) {
+      replayCardReviews(db);
+    },
   },
 ];
 

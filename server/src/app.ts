@@ -67,7 +67,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       return reply.code(404).send({ error: { code: 'not_found', message: '接口不存在' } });
     }
     if (hasClient && req.method === 'GET') {
-      return reply.type('text/html').sendFile('index.html');
+      // index.html 绝不能缓存：每次部署资源文件名都变，缓存住旧 HTML 就会指向已删除的 chunk（白屏）
+      return reply
+        .header('cache-control', 'no-store, must-revalidate')
+        .type('text/html')
+        .sendFile('index.html');
     }
     return reply.code(404).send({ error: { code: 'not_found', message: '页面不存在' } });
   });
@@ -88,6 +92,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       root: options.clientDist,
       index: ['index.html'],
       cacheControl: false,
+      setHeaders: (reply, filePath) => {
+        if (filePath.endsWith('index.html') || filePath.endsWith('manifest.webmanifest') || filePath.endsWith('notice.md')) {
+          reply.header('cache-control', 'no-store, must-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          // 带 hash 的静态资源可以长期缓存
+          reply.header('cache-control', 'public, max-age=31536000, immutable');
+        }
+      },
     });
   }
   await app.register(fastifyStatic, {

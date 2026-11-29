@@ -302,16 +302,22 @@ export default function CardsPage() {
     }
   }
 
-  const query = qs(studyScope);
-  const suffix = query ? `&${query.slice(1)}` : '';
+  /** 背诵入口：all = 本轮快刷；due = 只刷到期卡（直接刷，不设回看配额） */
+  function studyUrl(mode: 'all' | 'due') {
+    const params = qs({
+      ...(mode === 'due' ? { ...studyScope, source: undefined } : studyScope),
+      scope: mode,
+      group: groupSize,
+      random: shuffle ? 1 : undefined,
+      reveal: autoReveal ? 'auto' : 'click',
+      minutes: minutes || undefined,
+    });
+    return `/study?${params}`;
+  }
 
-  function startStudy() {
+  function startStudy(mode: 'all' | 'due' = 'all') {
     setStudyOpen(false);
-    navigate(
-      `/study?scope=all${suffix}&group=${groupSize}${shuffle ? '&random=1' : ''}&reveal=${
-        autoReveal ? 'auto' : 'click'
-      }&minutes=${minutes}`,
-    );
+    navigate(studyUrl(mode));
   }
 
   return (
@@ -368,6 +374,7 @@ export default function CardsPage() {
             <option value="qa">问答卡</option>
             <option value="cloze">挖空卡</option>
           </Select>
+
           <button
             type="button"
             aria-pressed={favorite}
@@ -405,7 +412,7 @@ export default function CardsPage() {
         {items.map((card) => (
           <div key={card.id} className="group relative flex items-center gap-3 border-t border-border py-3.5 first:border-t-0">
             <Link to={`/study/${card.id}`} className="min-w-0 flex-1">
-              <div className="line-clamp-2 text-title font-semibold leading-6 text-foreground">
+              <div className={cn('line-clamp-2 text-title font-semibold leading-6 text-foreground', (card.sourceKind === '503-eng-vocab' || card.sourceKind === '204-essay') && 'lang-en')}>
                 {cardHeadline(card)}
               </div>
               {card.needsUpdate ? (
@@ -460,7 +467,7 @@ export default function CardsPage() {
           <Button
             className="h-11 flex-1 text-body font-semibold transition-transform active:scale-[0.99]"
             disabled={inheritFilters && total === 0}
-            onClick={startStudy}
+            onClick={() => startStudy()}
           >
             开始背诵
             <span className="ml-1 tabular-nums">
@@ -476,7 +483,7 @@ export default function CardsPage() {
         onClose={() => setStudyOpen(false)}
         title="背诵设置"
         footer={
-          <Button className="w-full font-semibold" onClick={startStudy}>
+          <Button className="w-full font-semibold" onClick={() => startStudy()}>
             开始
           </Button>
         }
@@ -554,15 +561,25 @@ export default function CardsPage() {
                 </button>
               </p>
             ) : null}
-            <div className="mt-2 grid grid-cols-2 gap-1.5">
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
               <Stat label="未复习" value={progress?.unseen} />
               <Stat label="已复习" value={progress?.reviewed} />
+              <Stat label="已到期" value={progress?.due} />
             </div>
             <div className="mt-1.5 grid grid-cols-3 gap-1.5">
               <Stat label="不会" value={progress?.ratings.again} />
               <Stat label="模糊" value={progress?.ratings.hard} />
               <Stat label="掌握" value={progress?.ratings.good} />
             </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="mt-2 h-9 w-full"
+              disabled={!progress || progress.due === 0}
+              onClick={() => startStudy('due')}
+            >
+              只刷到期卡{progress?.due ? ` · ${progress.due}` : ''}
+            </Button>
             {resetCleared !== null ? (
               <p className="mt-1.5 text-meta tabular-nums text-muted-foreground">已清空 {resetCleared} 条复习记录</p>
             ) : null}

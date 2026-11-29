@@ -127,6 +127,8 @@ export interface CollectionSummary {
   sort_order: number;
   paper_count: number;
   question_count: number;
+  /** 直接挂在该题集上的知识点卡数量（纯卡题集只有卡、没有题） */
+  card_count?: number;
 }
 
 export interface PaperSummary {
@@ -141,6 +143,7 @@ export interface PaperSummary {
   question_count: number;
   single_count: number;
   multi_count: number;
+  blank_count?: number;
   max_score: number;
   fullCount?: number;
   mistakeCount?: number;
@@ -333,6 +336,12 @@ export interface PracticeOption {
   content: string;
 }
 
+/**
+ * 作答值：选择/判断题是选项 id 数组，填空题是每个空的文本数组。
+ * 题目是哪种类型由 `blankCount > 0` 判断（type 仍然是 single）。
+ */
+export type AnswerValue = number[] | string[];
+
 export interface SelfHistoryItem {
   level: SelfLevel | null;
   at: string;
@@ -354,7 +363,7 @@ export interface PracticeQuestion {
   optionOrder: 'original' | 'random';
   submitted: boolean;
   submittedAt: string | null;
-  draft: number[];
+  draft: AnswerValue;
   draftVersion: number;
   draftUpdatedAt: string | null;
   answerMs: number;
@@ -367,9 +376,15 @@ export interface PracticeQuestion {
   reveal?: boolean;
   result?: 'correct' | 'wrong' | 'unanswered' | null;
   correctOptionIds?: number[];
-  answer?: number[];
+  answer?: AnswerValue;
   missed?: number[];
   extra?: number[];
+  /** >0 表示填空题：题干里连续下划线的个数 */
+  blankCount?: number;
+  /** 填空题提交后才返回的参考答案，按空的顺序排列 */
+  referenceAnswer?: string[];
+  /** 填空题已提交但还没自评对错 */
+  needsSelfGrade?: boolean;
   awardedScore?: number;
   analysis?: {
     default: { text: string; version: number };
@@ -463,13 +478,36 @@ export interface FavoriteResult {
 }
 
 export interface PracticeIndexItem {
+  kind: 'question' | 'card';
   position: number;
-  id: number;
-  questionId: number;
-  type: 'single' | 'multi';
+  id: number | null;
+  questionId: number | null;
+  cardId?: number | null;
+  type: 'single' | 'multi' | null;
+  /** 渐进加载时占位用的题号：已知是填空题时带上空数 */
+  blankCount?: number;
   result: 'correct' | 'wrong' | 'unanswered' | null;
   submitted: boolean;
   answered: boolean;
+}
+
+/** 漫游里混进来的知识点卡（不判分） */
+export interface PracticeCardItem {
+  kind: 'card';
+  position: number;
+  cardId: number;
+  type: CardType;
+  title: string;
+  front: string;
+  back: string;
+  clozeText: string;
+  compare: CompareItem[];
+  trap: TrapData | null;
+  kpNames: string[];
+  sourceStem: string;
+  /** 收藏状态：漫游里的卡也能像题目一样收藏 */
+  favorite?: boolean;
+  revealed: boolean;
 }
 
 export interface PracticeView {
@@ -483,6 +521,11 @@ export interface PracticeView {
   paper: { id: number; fullName: string; name: string; collectionId: number; collectionName: string; isDemo: boolean } | null;
   timer: TimerState;
   questions: PracticeQuestion[];
+  /** 本窗里的知识点卡（漫游才可能有） */
+  cards?: PracticeCardItem[];
+  /** 本窗的混排顺序（题目 + 卡），「上一道/下一道」按它走 */
+  items?: { kind: 'question'; position: number; questionId: number }[] | { kind: 'card'; position: number; cardId: number }[];
+  cardCount?: number;
   /** 全卷题号索引：渐进加载时答题卡靠它显示整卷 */
   index: PracticeIndexItem[];
   /** 本次只取了一窗题时，window 说明窗口位置，total 是全卷题数 */
@@ -618,6 +661,10 @@ export interface QuestionAdmin {
   stem: string;
   score: number;
   image_url: string | null;
+  /** >0 表示填空题（题干里的连续下划线），此时没有选项 */
+  blankCount?: number;
+  /** 每空一个参考答案 */
+  blankAnswer?: string[];
   defaultAnalysis: string;
   personalAnalysis: { content: string; version: number; updatedAt: string } | null;
   options: { id: number; label: string; content: string; is_correct: boolean }[];
@@ -674,6 +721,9 @@ export interface Card {
     lastReviewedAt: string | null;
     nextDueAt: string | null;
     intervalDays: number | null;
+    /** 成熟度档位：0 待确认；>=3 较稳 */
+    level: number;
+    stable: boolean;
     due: boolean;
   };
   needsUpdate: boolean;
@@ -683,6 +733,7 @@ export interface Card {
     reviewedAt: string;
     nextDueAt: string;
     intervalDays: number;
+    revisions?: number;
   }[];
 }
 
@@ -691,7 +742,60 @@ export interface CardProgress {
   unseen: number;
   reviewed: number;
   due: number;
+  stable?: number;
   ratings: { again: number; hard: number; good: number };
+}
+
+/** 背诵会话（一轮快刷 / 只复习） */
+export interface StudyGroupState {
+  shown: number;
+  limit: number | null;
+  forward: number;
+  lookback: number;
+  finished: boolean;
+  reason: string | null;
+}
+
+export interface StudySessionInfo {
+  roundId: number;
+  sessionId: number;
+  mode: 'study' | 'review';
+  groupSize: number;
+  total: number;
+  covered: number;
+  remaining: number;
+  group: StudyGroupState;
+}
+
+export interface StudyNextResult {
+  done: boolean;
+  reason?: 'group_full' | 'round_complete' | 'no_candidate';
+  card?: Card;
+  attemptId?: string;
+  kind?: 'forward' | 'lookback';
+  group?: StudyGroupState;
+  round?: { covered: number; total: number };
+}
+
+export interface StudyAttemptResult {
+  attemptId: string;
+  effectiveRating: CardRating | 'seen';
+  duplicate: boolean;
+  stale: boolean;
+  review: {
+    exists: boolean;
+    level: number;
+    stable: boolean;
+    dueAt: string | null;
+    due: boolean;
+    lastRating: CardRating | null;
+    lastRatedAt: string | null;
+    days: number;
+    lapses: number;
+    reps: number;
+  };
+  group?: StudyGroupState;
+  round?: { covered: number; total: number };
 }
 
 export interface CardDraft {

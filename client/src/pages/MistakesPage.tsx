@@ -5,6 +5,7 @@ import { api, qs } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
 import { PracticeSetupModal } from '../components/PracticeSetup';
+import { MathText } from '../components/MathText';
 import { Button } from '../components/ui/button';
 import { Input, Select } from '../components/ui/form-controls';
 import { Modal } from '../components/ui/responsive-dialog';
@@ -259,7 +260,9 @@ export default function MistakesPage() {
                 )}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-title font-semibold leading-6 text-foreground">{item.stem}</p>
+                  <div className="line-clamp-2 text-title font-semibold leading-6 text-foreground">
+                    <MathText text={item.stem} />
+                  </div>
                   <p className="mt-1 truncate text-meta tabular-nums text-muted-foreground">{metaLine.join(' ｜ ')}</p>
                 </div>
                 {item.favorite ? (

@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import type { QuestionHistory } from '../types';
 import { Modal } from './ui/responsive-dialog';
+import { MathText } from './MathText';
 import { ErrorState, LoadingState } from './ui/states';
 import { fmtDateTime } from '../lib/format';
 import { cn } from '../lib/cn';
@@ -42,7 +43,9 @@ export function QuestionHistoryModal({
                 </>
               ) : null}
             </div>
-            <p className="reading-sm mt-1.5 text-foreground">{data.question.stem}</p>
+            <div className="reading-sm mt-1.5 text-foreground">
+              <MathText text={data.question.stem} />
+            </div>
             {data.knowledgePoints.length > 0 ? (
               <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-meta text-muted-foreground">
                 {data.knowledgePoints.map((point) => (

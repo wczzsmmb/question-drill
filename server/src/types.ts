@@ -22,6 +22,8 @@ export interface QuestionRow {
   content_type: string | null;
   tags: string;
   current_version: number;
+  blankCount: number;
+  blankAnswer: string[];
   created_at: string;
   updated_at: string;
 }
@@ -44,6 +46,10 @@ export interface QuestionSnapshot {
   allowOptionShuffle: boolean;
   defaultAnalysis: string;
   defaultAnalysisVersion: number;
+  /** 填空题的空的个数；0 表示普通选择题/判断题 */
+  blankCount: number;
+  /** 每空一个参考答案；非填空题为空数组 */
+  blankAnswer: string[];
   options: OptionSnapshot[];
 }
 

@@ -27,7 +27,10 @@ export function listCollections(db: DB) {
     .prepare(
       `SELECT c.*,
         (SELECT COUNT(*) FROM papers p WHERE p.collection_id = c.id) AS paper_count,
-        (SELECT COUNT(*) FROM questions q JOIN papers p ON p.id = q.paper_id WHERE p.collection_id = c.id) AS question_count
+        (SELECT COUNT(*) FROM questions q JOIN papers p ON p.id = q.paper_id WHERE p.collection_id = c.id) AS question_count,
+        (SELECT COUNT(*) FROM cards k WHERE k.collection_id = c.id
+           OR EXISTS (SELECT 1 FROM card_questions cq JOIN questions q ON q.id = cq.question_id
+             JOIN papers pp ON pp.id = q.paper_id WHERE cq.card_id = k.id AND pp.collection_id = c.id)) AS card_count
        FROM collections c ORDER BY c.year DESC, c.sort_order, c.id`,
     )
     .all();
@@ -99,6 +102,7 @@ export interface PaperListRow {
   question_count: number;
   single_count: number;
   multi_count: number;
+  blank_count: number;
   max_score: number;
   [key: string]: unknown;
 }
@@ -123,10 +127,11 @@ export function listPapers(db: DB, collectionId?: number): PaperListRow[] {
         `SELECT COUNT(*) AS question_count,
           SUM(CASE WHEN type='single' THEN 1 ELSE 0 END) AS single_count,
           SUM(CASE WHEN type='multi' THEN 1 ELSE 0 END) AS multi_count,
+          SUM(CASE WHEN blank_count > 0 THEN 1 ELSE 0 END) AS blank_count,
           COALESCE(SUM(score),0) AS max_score
          FROM questions WHERE paper_id = ?`,
       )
-      .get(p.id) as { question_count: number; single_count: number; multi_count: number; max_score: number };
+      .get(p.id) as { question_count: number; single_count: number; multi_count: number; blank_count: number; max_score: number };
     return {
       ...p,
       full_name: paperLabel(p.name, p.collection_name),
@@ -134,6 +139,7 @@ export function listPapers(db: DB, collectionId?: number): PaperListRow[] {
       ...stats,
       single_count: stats.single_count ?? 0,
       multi_count: stats.multi_count ?? 0,
+      blank_count: stats.blank_count ?? 0,
     } as PaperListRow;
   });
 }
@@ -236,6 +242,7 @@ export interface PaperQuestionListItem {
   content_type: string | null;
   tags: string[];
   current_version: number;
+  blankCount: number;
   option_count: number;
   correct_count: number;
   knowledgePoints: { id: number; name: string }[];
@@ -265,6 +272,7 @@ export function listPaperQuestions(db: DB, paperId: number): PaperQuestionListIt
     content_type: (q.content_type as string | null) ?? null,
     tags: JSON.parse((q.tags as string) || '[]') as string[],
     current_version: q.current_version as number,
+    blankCount: Number(q.blank_count ?? 0),
     option_count: q.option_count as number,
     correct_count: q.correct_count as number,
     knowledgePoints: db

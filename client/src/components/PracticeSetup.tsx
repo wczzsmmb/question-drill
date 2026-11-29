@@ -39,6 +39,8 @@ export interface PracticeSetupProps {
   initialInclude?: { lucky?: boolean; dontKnow?: boolean; unanswered?: boolean };
   initialQuestionType?: 'all' | 'single' | 'multi';
   mistakeCount?: number;
+  /** 试卷含填空题：必须逐题反馈，才能提交后自评 */
+  hasBlanks?: boolean;
 }
 
 export function PracticeSetupModal(props: PracticeSetupProps) {
@@ -66,7 +68,7 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
     setIncludeDontKnow(props.initialInclude?.dontKnow ?? false);
     setIncludeUnanswered(props.initialInclude?.unanswered ?? false);
     setMode(props.kind);
-    setFeedback(props.kind === 'full' ? 'whole_paper' : 'per_question');
+    setFeedback(props.hasBlanks ? 'per_question' : (props.kind === 'full' ? 'whole_paper' : 'per_question'));
     setQuestionOrder('original');
     setOptionOrder('original');
     // 有上次的设置就沿用（时长按套卷默认值优先）
@@ -74,7 +76,8 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
     setTimed(saved.timed);
     setQuestionOrder(saved.questionOrder);
     setOptionOrder(saved.optionOrder);
-    if (saved.feedback) setFeedback(saved.feedback);
+    if (saved.feedback && !props.hasBlanks) setFeedback(saved.feedback);
+    if (props.hasBlanks) setFeedback('per_question');
   }, [
     props.open,
     props.defaultDuration,
@@ -172,8 +175,14 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
               <RadioGroupItem value="per_question" />
               逐题提交后
             </label>
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-body text-foreground has-[[data-state=checked]]:border-foreground">
-              <RadioGroupItem value="whole_paper" />
+            <label
+              className={cn(
+                'flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-body text-foreground has-[[data-state=checked]]:border-foreground',
+                props.hasBlanks && 'cursor-not-allowed opacity-50',
+              )}
+              title={props.hasBlanks ? '含填空题，必须逐题提交后才能自评' : undefined}
+            >
+              <RadioGroupItem value="whole_paper" disabled={props.hasBlanks} />
               整卷提交后
             </label>
           </RadioGroup>
@@ -221,44 +230,6 @@ export function PracticeSetupModal(props: PracticeSetupProps) {
             <Switch checked={!timed} onCheckedChange={(value) => setTimed(!value)} />
           </Row>
         </div>
-
-        {mode === 'mistakes' ? (
-          <div className="border-t border-border pt-1">
-            <Row label="题型">
-              <div className="flex gap-1 rounded-md border border-border p-0.5">
-                {[
-                  { value: 'all', label: '全部' },
-                  { value: 'single', label: '单选题' },
-                  { value: 'multi', label: '多选题' },
-                ].map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    onClick={() => setQuestionType(item.value as 'all' | 'single' | 'multi')}
-                    className={cn(
-                      'h-7 rounded px-2.5 text-meta transition-colors',
-                      questionType === item.value ? 'btn-ink font-medium' : 'text-muted-foreground',
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </Row>
-            <Row label="叠加标记题" bordered>
-              <span className="text-meta text-muted-foreground">可多选</span>
-            </Row>
-            <Row label="模糊" bordered>
-              <Switch checked={includeLucky} onCheckedChange={setIncludeLucky} />
-            </Row>
-            <Row label="不会" bordered>
-              <Switch checked={includeDontKnow} onCheckedChange={setIncludeDontKnow} />
-            </Row>
-            <Row label="未作答" bordered>
-              <Switch checked={includeUnanswered} onCheckedChange={setIncludeUnanswered} />
-            </Row>
-          </div>
-        ) : null}
       </div>
     </Modal>
   );

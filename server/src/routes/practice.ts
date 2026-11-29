@@ -4,6 +4,7 @@ import { badRequest } from '../lib/http.js';
 import {
   abandonSession,
   completeSession,
+  appendRoamQuestions,
   countRoamPool,
   createRoamSession,
   createSession,
@@ -16,6 +17,7 @@ import {
   pauseSession,
   resumeSession,
   saveDraft,
+  selfGradeQuestion,
   setPosition,
   setSelfAssessment,
   submitPaper,
@@ -55,6 +57,14 @@ const createSchema = z.object({
 export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
   const db = () => ctx.holder.db;
 
+  /** 漫游做完一组后继续再来一组：按建卷时存下的条件再抽一批 */
+  app.post('/practice-sessions/:id/append', (req) => {
+    const id = requireNum((req.params as { id: string }).id, '练习');
+    const body = parse(z.object({ count: z.number().optional() }), req.body ?? {});
+    const result = appendRoamQuestions(db(), id, body.count ?? 33);
+    return { ...result, view: getSessionView(db(), id, { offset: Math.max(result.added - 1, 0), limit: 33 }) };
+  });
+
   app.post('/practice-sessions', (req) => {
     const body = parse(createSchema, req.body);
     const created = createSession(db(), body);
@@ -75,8 +85,28 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
     collectionIds: z.array(z.number()).optional(),
     paperIds: z.array(z.number()).optional(),
     questionType: z.enum(['all', 'single', 'multi']).optional(),
+    questionTypes: z.array(z.enum(['single', 'multi', 'blank'])).optional(),
     favorite: z.boolean().optional(),
     search: z.string().optional(),
+    balanced: z.boolean().optional(),
+    cards: z.boolean().optional(),
+    cardEvery: z.number().optional(),
+    cardTypes: z.array(z.string()).optional(),
+    cardCollectionIds: z.array(z.number()).optional(),
+    maxQuestions: z.number().optional(),
+    feedback: z.enum(['whole_paper', 'per_question']).optional(),
+    weights: z
+      .array(
+        z.object({
+          kind: z.enum(['wrong', 'self', 'unseen', 'favorite', 'type', 'collection', 'paper']),
+          factor: z.number(),
+          minWrong: z.number().optional(),
+          level: z.enum(['understand', 'lucky', 'dont_know']).optional(),
+          type: z.enum(['single', 'multi', 'blank']).optional(),
+          ids: z.array(z.number()).optional(),
+        }),
+      )
+      .optional(),
   });
 
   /** 漫游筛选条件命中多少题 */
@@ -89,18 +119,25 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
             .map((item) => Number(item))
             .filter((item) => Number.isFinite(item))
         : undefined;
-    return {
-      total: countRoamPool(db(), {
-        minWrong: num(q.minWrong),
-        unseenOnly: bool(q.unseenOnly),
-        selfLevels: q.selfLevels ? (q.selfLevels.split(',') as ('understand' | 'lucky' | 'dont_know')[]) : undefined,
-        collectionIds: list(q.collectionIds),
-        paperIds: list(q.paperIds),
-        questionType: (q.questionType as 'all' | 'single' | 'multi') ?? 'all',
-        favorite: bool(q.favorite),
-        search: q.search || undefined,
-      }),
-    };
+    return countRoamPool(db(), {
+      minWrong: num(q.minWrong),
+      unseenOnly: bool(q.unseenOnly),
+      selfLevels: q.selfLevels ? (q.selfLevels.split(',') as ('understand' | 'lucky' | 'dont_know')[]) : undefined,
+      collectionIds: list(q.collectionIds),
+      paperIds: list(q.paperIds),
+      questionTypes: q.questionTypes
+        ? (q.questionTypes.split(',') as ('single' | 'multi' | 'blank')[])
+        : [],
+      questionType: (q.questionType as 'all' | 'single' | 'multi') || undefined,
+      favorite: bool(q.favorite),
+      search: q.search || undefined,
+      balanced: bool(q.balanced),
+      cards: bool(q.cards),
+      cardEvery: num(q.cardEvery),
+      cardTypes: q.cardTypes ? q.cardTypes.split(',') : undefined,
+      cardCollectionIds: list(q.cardCollectionIds),
+      maxQuestions: num(q.maxQuestions),
+    });
   });
 
   /** 漫游：把筛选条件命中的题随机抽成一条长卷，不限题量、随时交卷 */
@@ -123,7 +160,8 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = parse(
       z.object({
         sessionQuestionId: z.number(),
-        answer: z.array(z.number()),
+        // 选择题/判断题是选项 id 数组；填空题是字符串数组
+        answer: z.union([z.array(z.number()), z.array(z.string())]),
         expectedDraftVersion: z.number().optional(),
       }),
       req.body,
@@ -171,8 +209,19 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post('/practice-sessions/:id/questions/:sqId/submit', (req) => {
     const id = requireNum((req.params as { id: string }).id, '练习');
     const sqId = requireNum((req.params as { sqId: string }).sqId, '题目');
-    const body = parse(z.object({ answer: z.array(z.number()) }), req.body);
+    const body = parse(
+      z.object({ answer: z.union([z.array(z.number()), z.array(z.string())]) }),
+      req.body,
+    );
     return submitQuestion(db(), id, sqId, body.answer);
+  });
+
+  /** 填空题对照参考答案自评；已判过直接返回当前视图（幂等） */
+  app.post('/practice-sessions/:id/questions/:sqId/self-grade', (req) => {
+    const id = requireNum((req.params as { id: string }).id, '练习');
+    const sqId = requireNum((req.params as { sqId: string }).sqId, '题目');
+    const body = parse(z.object({ result: z.enum(['correct', 'wrong']) }), req.body);
+    return selfGradeQuestion(db(), id, sqId, body.result);
   });
 
   app.post('/practice-sessions/:id/submit-paper', (req) => {

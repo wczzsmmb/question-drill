@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePersisted } from '../hooks/use-persisted';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, History, Star } from 'lucide-react';
@@ -6,16 +6,21 @@ import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
 import { AnswerSheet, AnswerSheetLegend, answerCounts } from '../components/AnswerSheet';
-import { buildSheetQuestions } from '../lib/answerSheet';
+import { buildSheetQuestions, sheetCards } from '../lib/answerSheet';
+import { CardFace } from '../components/CardFace';
 import { ScoreGauge } from '../components/ScoreGauge';
+import { Button } from '../components/ui/button';
 import { QuestionAnalysis } from '../components/QuestionAnalysis';
+import { MathText } from '../components/MathText';
+import { SelfGradeButtons } from '../components/SelfGradeButtons';
+import { asOptionAnswer, blankAnswerText, blankCountOf } from '../lib/answerValue';
 import { QuestionHistoryModal } from '../components/QuestionHistory';
 import { SelfAssessment } from '../components/SelfAssessment';
 import { ErrorState, LoadingState } from '../components/ui/states';
 import { useToast } from '../context/ToastContext';
 import { cn } from '../lib/cn';
 import { fmtDateTime, fmtDuration, ordinal, percent } from '../lib/format';
-import { KIND_LABELS, SELF_LEVEL_LABELS, type FavoriteResult, type PracticeQuestion, type PracticeView, type SelfLevel } from '../types';
+import { KIND_LABELS, SELF_LEVEL_LABELS, type AnswerValue, type FavoriteResult, type PracticeQuestion, type PracticeView, type SelfLevel } from '../types';
 
 /** 复盘：一题一屏，题干 / 四个结论块 / 选项 / 解析 / 我的补充 */
 export default function ResultPage() {
@@ -31,6 +36,7 @@ export default function ResultPage() {
   const [idx, setIdx] = usePersisted(`kaoyan.result.${sessionId}.idx`, 0);
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [selfBusy, setSelfBusy] = useState(false);
+  const [selfGradeBusy, setSelfGradeBusy] = useState(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [historyQuestion, setHistoryQuestion] = useState<number | null>(null);
 
@@ -39,7 +45,15 @@ export default function ResultPage() {
   }, [data, navigate, sessionId]);
 
   const questions = data?.questions ?? [];
-  const current: PracticeQuestion | null = questions[Math.min(idx, Math.max(questions.length - 1, 0))] ?? null;
+  const entries = data?.index ?? [];
+  const currentEntry = entries[idx] ?? null;
+  const questionByPosition = new Map(questions.map((question) => [question.position, question]));
+  const current: PracticeQuestion | null =
+    currentEntry && currentEntry.kind === 'question' ? questionByPosition.get(currentEntry.position) ?? null : null;
+  const currentCard =
+    currentEntry && currentEntry.kind === 'card'
+      ? (data?.cards ?? []).find((card) => card.position === currentEntry.position) ?? null
+      : null;
   const total = data?.total ?? questions.length;
   const pendingPageRef = useRef(new Map<number, Promise<void>>());
 
@@ -114,6 +128,42 @@ export default function ResultPage() {
     }
   }
 
+  /** 填空自评：整卷提交后在这里补判对错，不新增作答历史 */
+  async function gradeBlank(question: PracticeQuestion, result: 'correct' | 'wrong') {
+    if (selfGradeBusy) return;
+    setSelfGradeBusy(true);
+    try {
+      const response = await api.post<{
+        view?: PracticeView;
+        result?: 'correct' | 'wrong';
+        needsSelfGrade?: boolean;
+      }>(`/practice-sessions/${sessionId}/questions/${question.id}/self-grade`, { result });
+      const graded = response?.result ?? result;
+      if (response?.view) {
+        setData(response.view);
+      } else if (data) {
+        setData({
+          ...data,
+          questions: data.questions.map((item) =>
+            item.id === question.id
+              ? {
+                  ...item,
+                  result: graded,
+                  needsSelfGrade: response?.needsSelfGrade ?? false,
+                  awardedScore: graded === 'correct' ? item.score : 0,
+                }
+              : item,
+          ),
+        });
+      }
+      show(graded === 'correct' ? '已记为「我写对了」' : '已记为「我写错了」', 'success');
+    } catch (err) {
+      show((err as Error).message, 'error');
+    } finally {
+      setSelfGradeBusy(false);
+    }
+  }
+
   async function toggleFavorite(question: PracticeQuestion) {
     if (favoriteBusy) return;
     const next = !question.favorite;
@@ -156,14 +206,77 @@ export default function ResultPage() {
       </PageShell>
     );
   }
-  if (!data || !current) return null;
+  if (!data || (!current && !currentCard)) return null;
 
   const session = data.session;
+
+  // 复盘翻到知识点卡：只读展示，不判分
+  if (currentCard) {
+    return (
+      <PageShell>
+        <header className="app-card mb-2.5 flex items-center gap-2">
+          <Link
+            to="/records"
+            aria-label="返回记录"
+            className="-ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+          >
+            <ChevronLeft className="size-5" strokeWidth={1.8} />
+          </Link>
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-title font-semibold tracking-tight text-foreground">{session.title}</h1>
+            <p className="truncate text-meta tabular-nums text-muted-foreground">
+              {ordinal(session.sequenceNumber)} · 第 {currentCard.position}/{total} 道 · 知识点卡
+            </p>
+          </div>
+        </header>
+
+        <div className="flex h-[calc(100dvh-190px)] min-h-[320px] flex-col sm:h-[calc(100dvh-260px)]">
+          <CardFace
+            className="mt-3"
+            card={currentCard}
+            revealed
+            flippable={false}
+            footer={
+              <span className="truncate text-meta text-muted-foreground">
+                {currentCard.kpNames.length > 0 ? currentCard.kpNames.join('、') : '知识点卡 · 不判分'}
+              </span>
+            }
+          />
+        </div>
+
+        <div className="mt-2.5 flex gap-2">
+          <Button
+            variant="secondary"
+            disabled={currentCard.position <= 1}
+            onClick={() => jumpTo(currentCard.position - 1)}
+            className="h-11 flex-1"
+          >
+            上一道
+          </Button>
+          <Button
+            disabled={currentCard.position >= total}
+            onClick={() => jumpTo(currentCard.position + 1)}
+            className="h-11 flex-[1.6] font-semibold"
+          >
+            下一道
+          </Button>
+        </div>
+      </PageShell>
+    );
+  }
+  if (!current) return null;
   const labelsOf = (ids: number[] | undefined) =>
     (ids ?? [])
       .map((id_) => current.options.find((option) => option.id === id_)?.label ?? '?')
       .sort()
       .join('、') || '—';
+  const blankCount = blankCountOf(current);
+  const isBlank = blankCount > 0;
+  const describeAnswer = (value: AnswerValue | undefined) =>
+    isBlank ? blankAnswerText(value) : labelsOf(asOptionAnswer(value));
+  const referenceList = (current.referenceAnswer ?? []).map((item) => String(item));
+  /** 填空题已提交但还没自评对错（needsSelfGrade 为 false 后按钮消失） */
+  const selfGradePending = isBlank && !!current.submitted && current.needsSelfGrade === true;
   const selfAllowed = !!current.reveal;
   const anyReveal = questions.some((question) => question.reveal);
   const graded = session.isGraded && session.status === 'completed';
@@ -205,7 +318,7 @@ export default function ResultPage() {
             caption={
               graded
                 ? session.scope === 'roam'
-                  ? `已答 ${answeredTotal} / ${total} 题 · 满分 ${session.maxScore ?? 0} 分`
+                  ? `已答 ${answeredTotal} / ${session.total} 题 · 满分 ${session.maxScore ?? 0} 分`
                   : `满分 ${session.maxScore ?? 0} 分`
                 : `共 ${total} 题`
             }
@@ -224,7 +337,9 @@ export default function ResultPage() {
           <h2 className="mb-2 text-label font-semibold text-foreground">答题卡</h2>
           <AnswerSheet
             questions={sheetQuestions}
-            currentId={current.id}
+            cards={sheetCards(data.index)}
+            currentPosition={current?.position}
+            currentId={current?.id ?? 0}
             reveal={anyReveal}
             onJump={jumpTo}
           />
@@ -236,7 +351,7 @@ export default function ResultPage() {
             <span className="text-label font-semibold text-foreground">第 {current.position} 题</span>
             <span className="text-border">｜</span>
             <span>
-              {current.type === 'single' ? '单选题' : '多选题'} · {current.score} 分
+              {isBlank ? '填空题' : current.type === 'single' ? '单选题' : '多选题'} · {current.score} 分
             </span>
             <div className="ml-auto flex items-center gap-2">
               <button
@@ -264,7 +379,9 @@ export default function ResultPage() {
             </div>
           </div>
 
-          <div className="reading-question mt-2.5 text-foreground">{current.stem}</div>
+          <div className="reading-question mt-2.5 text-foreground">
+            <MathText text={current.stem} />
+          </div>
 
           {current.imageUrl ? (
             <img
@@ -274,46 +391,87 @@ export default function ResultPage() {
             />
           ) : null}
 
-          <div className="mt-3 space-y-2">
-            {current.options.map((option) => {
-              const selected = (current.answer ?? []).includes(option.id);
-              const correct = !!current.reveal && (current.correctOptionIds ?? []).includes(option.id);
-              const wrongSelected = !!current.reveal && selected && !correct;
-              return (
-                <div
-                  key={option.id}
-                  className={cn(
-                    'flex items-center gap-3 rounded-lg border px-3.5 py-2.5',
-                    correct ? 'border-success/45 bg-success-soft' : wrongSelected ? 'border-destructive/45 bg-destructive-soft' : 'border-border bg-card',
-                  )}
-                >
-                  <span
+          {!isBlank && current.options.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              {current.options.map((option) => {
+                const selected = asOptionAnswer(current.answer).includes(option.id);
+                const correct = !!current.reveal && (current.correctOptionIds ?? []).includes(option.id);
+                const wrongSelected = !!current.reveal && selected && !correct;
+                return (
+                  <div
+                    key={option.id}
                     className={cn(
-                      'flex size-7 shrink-0 items-center justify-center rounded-full border text-label font-semibold',
+                      'flex items-center gap-3 rounded-lg border px-3.5 py-2.5',
                       correct
-                        ? 'border-success bg-success text-success-foreground'
+                        ? 'border-success/45 bg-success-soft'
                         : wrongSelected
-                          ? 'border-destructive bg-destructive text-destructive-foreground'
-                          : selected
-                            ? 'border-foreground text-foreground'
-                            : 'border-border text-muted-foreground',
+                          ? 'border-destructive/45 bg-destructive-soft'
+                          : 'border-border bg-card',
                     )}
                   >
-                    {option.label}
-                  </span>
-                  <span className="reading-option min-w-0 flex-1 text-foreground">{option.content}</span>
-                </div>
-              );
-            })}
-          </div>
+                    <span
+                      className={cn(
+                        'flex size-7 shrink-0 items-center justify-center rounded-full border text-label font-semibold',
+                        correct
+                          ? 'border-success bg-success text-success-foreground'
+                          : wrongSelected
+                            ? 'border-destructive bg-destructive text-destructive-foreground'
+                            : selected
+                              ? 'border-foreground text-foreground'
+                              : 'border-border text-muted-foreground',
+                      )}
+                    >
+                      {option.label}
+                    </span>
+                    <span className="reading-option min-w-0 flex-1 text-foreground">
+                      <MathText text={option.content} />
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </section>
 
         <section className="app-card">
           <div className="grid grid-cols-3 gap-2">
-            <InfoBlock label="正确答案" value={current.reveal ? labelsOf(current.correctOptionIds) : '—'} tone="correct" />
-            <InfoBlock label="我的答案" value={labelsOf(current.answer)} />
+            <InfoBlock
+              label="正确答案"
+              value={
+                current.reveal ? (
+                  isBlank ? (
+                    referenceList.some((item) => item.trim() !== '') ? (
+                      <span className="inline-flex flex-wrap items-baseline justify-center gap-x-2 gap-y-0.5">
+                        {referenceList.map((item, index) => (
+                          <span key={index} className="inline-flex items-baseline gap-1">
+                            {referenceList.length > 1 ? (
+                              <span className="text-meta text-muted-foreground">{index + 1}.</span>
+                            ) : null}
+                            <MathText text={item || '（空）'} />
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      '—'
+                    )
+                  ) : (
+                    labelsOf(current.correctOptionIds)
+                  )
+                ) : (
+                  '—'
+                )
+              }
+              tone="correct"
+            />
+            <InfoBlock label="我的答案" value={describeAnswer(current.answer)} />
             <InfoBlock label="作答时间" value={fmtDuration(current.answerMs ?? 0)} />
           </div>
+          {isBlank && selfGradePending ? (
+            <div className="mt-3 rounded-lg border border-border bg-muted/40 px-3 py-2">
+              <div className="text-meta text-muted-foreground">对照参考答案，这道题你算写对了吗？</div>
+              <SelfGradeButtons busy={selfGradeBusy} onGrade={(result) => void gradeBlank(current, result)} />
+            </div>
+          ) : null}
           {selfAllowed ? (
             <div className="mt-3">
               <SelfAssessment
@@ -369,7 +527,7 @@ export default function ResultPage() {
   );
 }
 
-function InfoBlock({ label, value, tone }: { label: string; value: string; tone?: 'correct' | 'wrong' }) {
+function InfoBlock({ label, value, tone }: { label: string; value: ReactNode; tone?: 'correct' | 'wrong' }) {
   return (
     <div className="rounded-lg border border-border bg-muted/40 px-2 py-2 text-center">
       <div className="text-meta text-muted-foreground">{label}</div>

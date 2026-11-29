@@ -56,6 +56,9 @@ const questionSchema = z.object({
   studyRequirement: z.enum(['memorize', 'understand', 'direct']).nullable().optional(),
   contentType: z.enum(['knowledge', 'confusion', 'wrong_option', 'supplement']).nullable().optional(),
   tags: z.array(z.string()).optional(),
+  /** 填空题：type 仍为 single，blankCount > 0 时 options 可为空 */
+  blankCount: z.number().int().nonnegative().optional(),
+  blankAnswer: z.array(z.string()).optional(),
   options: z.array(optionSchema),
   knowledgePointIds: z.array(z.number()).optional(),
   reason: z.string().optional(),
@@ -131,6 +134,7 @@ export function contentRoutes(app: FastifyInstance, ctx: AppContext) {
         score: q.score,
         optionCount: q.option_count,
         correctCount: q.correct_count,
+        blankCount: q.blankCount,
         defaultAnalysis: q.default_analysis,
         knowledgePoints: q.knowledgePoints,
       })),

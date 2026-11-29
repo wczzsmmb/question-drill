@@ -1,28 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useShortcuts } from '../hooks/use-shortcuts';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Check, ChevronLeft, MoreVertical, Star } from 'lucide-react';
 import { api, qs } from '../api/client';
 import { Button } from '../components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
-import { OverlayScroll } from '../components/ui/overlay-scroll';
 import { EmptyState, ErrorState, LoadingState } from '../components/ui/states';
 import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
 import { cn } from '../lib/cn';
-import { clozeSegments } from '../lib/cards';
-import { richText } from '../components/RichText';
-import { CARD_TYPE_LABELS, type Card, type CardRating, type FavoriteResult } from '../types';
+import { CardFace, CardRatingButtons } from '../components/CardFace';
+import {
+  CARD_TYPE_LABELS,
+  type Card,
+  type CardRating,
+  type FavoriteResult,
+  type StudyAttemptResult,
+  type StudyNextResult,
+  type StudySessionInfo,
+} from '../types';
 
-const RATINGS: { value: CardRating; label: string }[] = [
-  { value: 'again', label: '不会' },
-  { value: 'hard', label: '模糊' },
-  { value: 'good', label: '掌握' },
-];
+/** 场上正在看的一张：一次展示 = 一个 attemptId */
+interface Served {
+  card: Card;
+  attemptId: string;
+  kind: 'forward' | 'lookback';
+  shown: number;
+}
 
 /** 出处：「肖八 · 第八套 · 第 32 题」；卷名里「八套卷 / 8套卷」都认，避免误判成肖四 */
 function sourceLabel(question: { paperName: string; number: number }): string {
   const name = question.paperName ?? '';
   const set = /(?:八|8)\s*套卷/.test(name) ? '肖八' : /(?:四|4)\s*套卷/.test(name) ? '肖四' : '';
-  // 卷名是「第一套·肖秀荣 2027 八套卷」，套号在前；取第一段短的当作套号
   const parts = name
     .split(/[·・]/)
     .map((part) => part.trim())
@@ -31,108 +39,126 @@ function sourceLabel(question: { paperName: string; number: number }): string {
   return [set, setPart || '套卷', `第 ${question.number} 题`].filter(Boolean).join(' · ');
 }
 
-/** 答案首句作高亮句，其余为正文 */
-function splitAnswer(text: string): [string, string] {
-  const trimmed = text.trim();
-  const idx = trimmed.indexOf('。');
-  if (idx < 0 || idx > 80 || idx === trimmed.length - 1) return [trimmed, ''];
-  return [trimmed.slice(0, idx + 1), trimmed.slice(idx + 1).trim()];
-}
-
 export default function StudyPage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const { readingFont, readingBold, setReadingFont, setReadingBold } = useSettings();
-  const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [ratings, setRatings] = useState<Record<number, CardRating>>({});
-  /** 已经按"翻过一张"记过一次的卡，回头再看不再重复计数 */
-  const seenRef = useRef<Set<number>>(new Set());
-  /** 点过评级的卡（已经有了自己的复习记录，翻页时不再补 seen） */
-  const ratedRef = useRef<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [startedAt] = useState(() => Date.now());
-  // 记录卡内最后一次滚动时间：用来区分“用户在滚”和“用户想翻牌”
   const lastScrollAt = useRef(0);
   const noteScroll = useCallback(() => {
     lastScrollAt.current = Date.now();
   }, []);
 
-  const scope = searchParams.get('scope') ?? 'all';
+  const scopeParam = searchParams.get('scope') ?? 'all';
   const groupSize = Number(searchParams.get('group') ?? '10') || 0;
   const shuffle = searchParams.get('random') === '1';
   const autoReveal = searchParams.get('reveal') === 'auto';
   const limitMinutes = Number(searchParams.get('minutes') ?? '0') || 0;
   const limitMs = limitMinutes * 60_000;
 
-  const filters = useMemo(
-    () => ({
+  /** 发给服务端的范围：同一范围重新进来接着刷（随机顺序也只洗一次） */
+  const scope = useMemo(() => {
+    const numberOrUndefined = (key: string) => {
+      const raw = searchParams.get(key);
+      return raw ? Number(raw) : undefined;
+    };
+    return {
+      mode: scopeParam === 'due' ? ('review' as const) : ('study' as const),
+      random: shuffle,
       type: searchParams.get('type') ?? undefined,
-      excludeTypes: searchParams.get('excludeTypes') ?? 'compare,trap',
+      excludeTypes: (searchParams.get('excludeTypes') ?? 'compare,trap').split(',').filter(Boolean),
       studyRequirement: searchParams.get('studyRequirement') ?? undefined,
-      collectionId: searchParams.get('collectionId') ?? undefined,
-      paperId: searchParams.get('paperId') ?? undefined,
-      knowledgePointId: searchParams.get('knowledgePointId') ?? undefined,
-      source: scope === 'due' ? 'due' : searchParams.get('source') ?? undefined,
-      favorite: searchParams.get('favorite') ?? undefined,
-    }),
-    [searchParams, scope],
-  );
-  const depsKey = `${id ?? ''}|${searchParams.toString()}`;
+      collectionId: numberOrUndefined('collectionId'),
+      paperId: numberOrUndefined('paperId'),
+      knowledgePointId: numberOrUndefined('knowledgePointId'),
+      source: scopeParam === 'due' ? undefined : searchParams.get('source') ?? undefined,
+      favorite: searchParams.get('favorite') === 'true' ? true : undefined,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, scopeParam, shuffle]);
 
-  // 分页加载：默认一次只拉 40 张（只刷一组时刚好拉这一组），往后刷到边缘再补一页
-  const CHUNK = 40;
-  const chunkSize = !shuffle && groupSize > 0 ? groupSize : CHUNK;
-  const [deck, setDeck] = useState<Card[]>([]);
-  const [total, setTotal] = useState(0);
+  const [history, setHistory] = useState<Served[]>([]);
+  const [cursor, setCursor] = useState(0);
+  const [progress, setProgress] = useState({ covered: 0, total: 0, shown: 0, limit: null as number | null });
+  const [done, setDone] = useState<null | 'group_full' | 'round_complete' | 'timeout' | 'single'>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextError, setNextError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
-  const deckRef = useRef<Card[]>([]);
-  const loadingMoreRef = useRef(false);
+  const historyRef = useRef<Served[]>([]);
+  const sessionRef = useRef<StudySessionInfo | null>(null);
+  const cursorRef = useRef(0);
 
-  const fetchChunk = useCallback(
-    async (page: number) => {
-      const result = await api.get<{ items: Card[]; total: number }>(
-        `/cards${qs({ ...filters, order: 'progress' as const, pageSize: chunkSize, page })}`,
-      );
-      const items = shuffle ? [...result.items].sort(() => Math.random() - 0.5) : result.items;
-      return { items, total: result.total };
+  const setHistorySafe = useCallback((items: Served[], nextCursor: number) => {
+    historyRef.current = items;
+    cursorRef.current = nextCursor;
+    setHistory(items);
+    setCursor(nextCursor);
+  }, []);
+
+  const applyCounts = useCallback((result: { round?: { covered: number; total: number }; group?: { shown: number; limit: number | null } }) => {
+    setProgress((prev) => ({
+      covered: result.round?.covered ?? prev.covered,
+      total: result.round?.total ?? prev.total,
+      shown: result.group?.shown ?? prev.shown,
+      limit: result.group ? result.group.limit : prev.limit,
+    }));
+  }, []);
+
+  const append = useCallback(
+    (result: StudyNextResult) => {
+      const item: Served = {
+        card: result.card!,
+        attemptId: result.attemptId!,
+        kind: result.kind ?? 'forward',
+        shown: result.group?.shown ?? historyRef.current.length + 1,
+      };
+      setHistorySafe([...historyRef.current, item], historyRef.current.length);
+      setRevealed(autoReveal);
+      applyCounts(result);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [depsKey, chunkSize, shuffle],
+    [applyCounts, setHistorySafe],
   );
 
   useEffect(() => {
     let alive = true;
-    deckRef.current = [];
-    setDeck([]);
-    setTotal(0);
-    setError(null);
     setLoading(true);
-    setIndex(0);
-    setRevealed(false);
+    setError(null);
+    setDone(null);
+    setNextError(null);
     setRatings({});
-    seenRef.current = new Set();
-    ratedRef.current = new Set();
-    setDone(false);
+    setProgress({ covered: 0, total: 0, shown: 0, limit: null });
+    setHistorySafe([], 0);
+    sessionRef.current = null;
+
     (async () => {
       if (id) {
+        // 单卡：不进批量轮次，评级照旧写成熟度档位
         const card = await api.get<Card>(`/cards/${id}`);
         if (!alive) return;
-        deckRef.current = [card];
-        setDeck([card]);
-        setTotal(1);
+        setHistorySafe([{ card, attemptId: `single-${card.id}`, kind: 'forward', shown: 1 }], 0);
+        setProgress({ covered: card.review.due ? 0 : 1, total: 1, shown: 1, limit: 1 });
         return;
       }
-      const first = await fetchChunk(1);
+      const started = await api.post<StudySessionInfo>('/study/session', { scope, groupSize });
       if (!alive) return;
-      deckRef.current = first.items;
-      setDeck(first.items);
-      setTotal(first.total);
+      sessionRef.current = started;
+      setProgress({ covered: started.covered, total: started.total, shown: 0, limit: started.groupSize || null });
+      if (started.total === 0) {
+        setDone(started.mode === 'review' ? 'round_complete' : null);
+        return;
+      }
+      const first = await api.get<StudyNextResult>(`/study/next${qs({ sessionId: started.sessionId })}`);
+      if (!alive) return;
+      if (first.done || !first.card) {
+        setDone((first.reason as typeof done) ?? 'round_complete');
+        return;
+      }
+      append(first);
     })()
       .catch((err) => {
         if (alive) setError(err as Error);
@@ -143,7 +169,7 @@ export default function StudyPage() {
     return () => {
       alive = false;
     };
-  }, [depsKey, reloadToken, fetchChunk, id]);
+  }, [id, scope, groupSize, reloadToken, append, setHistorySafe]);
 
   useEffect(() => {
     if (limitMs <= 0) return;
@@ -152,25 +178,17 @@ export default function StudyPage() {
   }, [limitMs]);
 
   const remainingMs = limitMs > 0 ? Math.max(0, limitMs - (now - startedAt)) : 0;
-
   useEffect(() => {
-    if (limitMs > 0 && remainingMs === 0 && !done) setDone(true);
+    if (limitMs > 0 && remainingMs === 0 && !done) setDone('timeout');
   }, [limitMs, remainingMs, done]);
 
-  const target = useMemo(() => {
-    if (id) return 1;
-    const known = total || deck.length;
-    return groupSize > 0 ? Math.min(known, groupSize) : known;
-  }, [id, total, deck.length, groupSize]);
-  const cards = useMemo(() => deck.slice(0, target), [deck, target]);
-  const card = cards[index] ?? null;
-
+  const current = history[cursor] ?? null;
+  const card = current?.card ?? null;
   const isCloze = card?.type === 'cloze';
-  /** 直接显示答案时不做翻转：卡片就是答案，点击不再翻面（挖空卡仍要点击揭示） */
   const flippable = !autoReveal;
 
-  // 换卡时回到“没翻开”的状态（挖空卡默认遮住挖空处）
-  useEffect(() => {
+  // 换卡要在 paint 之前收起答案，否则新的一张会先用上一张的「已翻面」渲染一帧（闪一下）
+  useLayoutEffect(() => {
     setRevealed(autoReveal);
   }, [card?.id, autoReveal]);
 
@@ -180,130 +198,157 @@ export default function StudyPage() {
     return result;
   }, [ratings]);
 
+  /** 一次展示只认一个 attemptId：评级、改评级、补 seen 都走这里 */
+  async function submit(served: Served, rating: CardRating | 'seen') {
+    if (id) {
+      return api.post(`/cards/${served.card.id}/review`, { rating, attemptId: served.attemptId });
+    }
+    const result = await api.post<StudyAttemptResult>('/study/attempt', {
+      sessionId: sessionRef.current!.sessionId,
+      attemptId: served.attemptId,
+      cardId: served.card.id,
+      rating,
+    });
+    applyCounts(result);
+    return result;
+  }
+
   async function rate(rating: CardRating) {
-    if (!card) return;
-    ratedRef.current.add(card.id);
-    const current = ratings[card.id];
-    if (current === rating) return;
-    setRatings((prev) => ({ ...prev, [card.id]: rating }));
+    if (!current) return;
+    const previous = ratings[current.card.id];
+    if (previous === rating) return;
+    setRatings((prev) => ({ ...prev, [current.card.id]: rating }));
     setBusy(true);
+    setNextError(null);
     try {
-      await api.post(`/cards/${card.id}/review`, { rating });
-    } catch {
-      /* 断网时保留本机选择 */
+      await submit(current, rating);
+    } catch (err) {
+      // 失败退回上一次选择，下一次点同一个评级会带上同一个 attemptId 重试
+      setRatings((prev) => {
+        const next = { ...prev };
+        if (previous) next[current.card.id] = previous;
+        else delete next[current.card.id];
+        return next;
+      });
+      setNextError((err as Error).message);
     } finally {
       setBusy(false);
     }
   }
 
-  /** 往后补一页：只在快刷到末尾时才拉，不阻塞当前这张卡 */
-  async function loadMore() {
-    if (id || loadingMoreRef.current) return;
-    const current = deckRef.current;
-    if (total > 0 && current.length >= total) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
+  /** 下一张：必须先点一个评级（不会 / 模糊 / 掌握），否则不允许往下走 */
+  async function next() {
+    if (!current || busy) return;
+    if (!ratings[current.card.id]) {
+      setNextError('先点「不会 / 模糊 / 掌握」，再往下走');
+      return;
+    }
+    setBusy(true);
+    setNextError(null);
     try {
-      const page = Math.floor(current.length / chunkSize) + 1;
-      const result = await fetchChunk(page);
-      if (result.items.length === 0) {
-        setTotal(current.length);
+      if (id) {
+        setDone('single');
         return;
       }
-      const merged = [...current, ...result.items];
-      deckRef.current = merged;
-      setDeck(merged);
-      setTotal(result.total);
-    } catch {
-      /* 断网/超时：保留已加载的，下次 next 再试 */
+      // 从「上一题」翻回来时先沿历史往前走
+      if (cursorRef.current < historyRef.current.length - 1) {
+        const target = cursorRef.current + 1;
+        cursorRef.current = target;
+        setRevealed(autoReveal);
+        setCursor(target);
+        return;
+      }
+      const result = await api.get<StudyNextResult>(
+        `/study/next${qs({ sessionId: sessionRef.current!.sessionId })}`,
+      );
+      if (result.done || !result.card) {
+        setDone((result.reason as typeof done) ?? 'round_complete');
+        return;
+      }
+      append(result);
+    } catch (err) {
+      // 失败保留当前位置：这一张还在，重按即可
+      setNextError((err as Error).message);
     } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
+      setBusy(false);
     }
-  }
-
-  /** 翻到下一张也算复习过一次（没点评级时补一条 seen 记录） */
-  function countAdvance(currentCard: Card | null | undefined) {
-    if (!currentCard) return;
-    if (ratedRef.current.has(currentCard.id) || ratings[currentCard.id]) return; // 评级那条记录就算数了
-    if (seenRef.current.has(currentCard.id)) return;
-    seenRef.current.add(currentCard.id);
-    api.post(`/cards/${currentCard.id}/review`, { rating: 'seen' }).catch(() => {
-      /* 断网时先本地放行，下次进来还会再抽到 */
-    });
-  }
-
-  async function next() {
-    countAdvance(card);
-    const nextIndex = index + 1;
-    if (nextIndex < cards.length) {
-      setIndex(nextIndex);
-      // 剩不到 8 张就在后台预取下一页，刷起来感觉不到加载
-      if (cards.length - nextIndex <= 8 && deckRef.current.length < target) void loadMore();
-      return;
-    }
-    if (cards.length >= target) {
-      setDone(true);
-      return;
-    }
-    await loadMore();
-    if (deckRef.current.length > nextIndex) setIndex(nextIndex);
-    else setDone(true);
   }
 
   function prev() {
-    if (index === 0) return;
-    setIndex((value) => value - 1);
+    if (cursorRef.current === 0) return;
+    const target = cursorRef.current - 1;
+    cursorRef.current = target;
+    setCursor(target);
+    setRevealed(autoReveal);
   }
+
+  /** 再来一组：同一轮换一组，覆盖进度不清 */
+  async function restart() {
+    setDone(null);
+    setNextError(null);
+    setRatings({});
+    setRevealed(autoReveal);
+    setHistorySafe([], 0);
+    setBusy(true);
+    try {
+      const started = await api.post<StudySessionInfo>('/study/session', { scope, groupSize });
+      sessionRef.current = started;
+      setProgress({ covered: started.covered, total: started.total, shown: 0, limit: started.groupSize || null });
+      const first = await api.get<StudyNextResult>(`/study/next${qs({ sessionId: started.sessionId })}`);
+      if (first.done || !first.card) {
+        setDone((first.reason as typeof done) ?? 'round_complete');
+        return;
+      }
+      append(first);
+    } catch (err) {
+      setNextError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // 快捷键：空格/→ 下一张（必须先评级）、← 上一张、f 翻面、1·2·3 评级
+  useShortcuts(
+    {
+      flip: () => toggle(),
+      confirm: () => void next(),
+      next: () => void next(),
+      prev: () => prev(),
+      rateAgain: () => void rate('again'),
+      rateHard: () => void rate('hard'),
+      rateGood: () => void rate('good'),
+    },
+    !busy && !done,
+  );
 
   async function toggleFavorite() {
     if (!card) return;
     const cardId = card.id;
-    const next = !card.favorite;
+    const nextValue = !card.favorite;
     const apply = (value: boolean) => {
-      const items = deckRef.current.map((item) => (item.id === cardId ? { ...item, favorite: value } : item));
-      deckRef.current = items;
-      setDeck(items);
+      const items = historyRef.current.map((item) =>
+        item.card.id === cardId ? { ...item, card: { ...item.card, favorite: value } } : item,
+      );
+      setHistorySafe(items, cursorRef.current);
     };
-    apply(next);
+    apply(nextValue);
     try {
-      const result = await api.put<FavoriteResult>(`/cards/${cardId}/favorite`, { favorite: next });
-      // 连带收藏：同一题的其它知识点也会跟着变
+      const result = await api.put<FavoriteResult>(`/cards/${cardId}/favorite`, { favorite: nextValue });
       const affected = new Set(result.cards);
       if (affected.size > 1) {
-        const items = deckRef.current.map((item) =>
-          affected.has(item.id) ? { ...item, favorite: result.favorite } : item,
+        const items = historyRef.current.map((item) =>
+          affected.has(item.card.id) ? { ...item, card: { ...item.card, favorite: result.favorite } } : item,
         );
-        deckRef.current = items;
-        setDeck(items);
+        setHistorySafe(items, cursorRef.current);
       }
     } catch {
-      apply(!next);
+      apply(!nextValue);
     }
   }
 
-  async function restart() {
-    setDone(false);
-    setIndex(0);
-    setRevealed(autoReveal);
-    setRatings({});
-    seenRef.current = new Set();
-    ratedRef.current = new Set();
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    try {
-      // 重新拉第一页：刚评过级的卡已经沉到队尾，这一页自然就是下一批
-      const first = await fetchChunk(1);
-      deckRef.current = first.items;
-      setDeck(first.items);
-      setTotal(first.total);
-    } catch {
-      /* 失败就留在完成页 */
-    } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
-    }
-  }
+  const positionLabel = progress.limit
+    ? `${cursor + 1}/${progress.limit}`
+    : `${progress.covered}/${progress.total || cursor + 1}`;
 
   const counter = (
     <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-label tabular-nums text-foreground">
@@ -316,9 +361,7 @@ export default function StudyPage() {
           <span className="text-border">|</span>
         </>
       ) : null}
-      <span>
-        {cards.length === 0 ? 0 : index + 1}/{target || cards.length}
-      </span>
+      <span>{positionLabel}</span>
     </span>
   );
 
@@ -335,6 +378,22 @@ export default function StudyPage() {
         <h1 className="truncate text-title font-semibold tracking-tight text-foreground">知识点</h1>
       </div>
       {counter}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={card?.favorite ? '取消收藏' : '收藏这个知识点'}
+        aria-pressed={card?.favorite}
+        title={card?.favorite ? '取消收藏' : '收藏这个知识点'}
+        onClick={() => void toggleFavorite()}
+        disabled={!card}
+        className="size-8 shrink-0"
+      >
+        <Star
+          className={cn('size-4', card?.favorite ? 'fill-current text-foreground' : 'text-muted-foreground')}
+          strokeWidth={1.8}
+        />
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon-sm" aria-label="显示设置" className="-mr-1 shrink-0">
@@ -430,11 +489,11 @@ export default function StudyPage() {
       </div>,
     );
   }
-  if (cards.length === 0) {
+  if (!card && !done) {
     return shell(
       <div className="app-card mt-3 flex-1">
         <EmptyState
-          title={scope === 'due' ? '没有到期知识点' : '当前范围没有知识点'}
+          title={scopeParam === 'due' ? '没有到期知识点' : '当前范围没有知识点'}
           action={
             <Button asChild size="sm" variant="secondary">
               <Link to="/cards">返回</Link>
@@ -444,231 +503,81 @@ export default function StudyPage() {
       </div>,
     );
   }
-  if (done) {
+  if (done || !card) {
+    const title =
+      done === 'round_complete'
+        ? '这一轮过完了'
+        : done === 'single'
+          ? '这张看完了'
+          : done === 'timeout'
+            ? '时间到，先停在这'
+            : '本组完成';
     return shell(
       <div className="app-card mt-3 flex flex-1 flex-col items-center justify-center px-6 text-center">
         <div className="mb-3 flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
           <Check className="size-5" strokeWidth={2} />
         </div>
-        <h2 className="text-heading font-semibold text-foreground">本组完成</h2>
+        <h2 className="text-heading font-semibold text-foreground">{title}</h2>
         <p className="mt-1 text-label tabular-nums text-muted-foreground">
           不会 {tally.again} · 模糊 {tally.hard} · 掌握 {tally.good}
+        </p>
+        <p className="mt-1 text-meta tabular-nums text-muted-foreground">
+          本轮已覆盖 {progress.covered}/{progress.total} 张
         </p>
         <div className="mt-5 flex gap-2">
           <Button asChild variant="secondary">
             <Link to="/cards">返回知识点</Link>
           </Button>
-          <Button onClick={() => void restart()}>再来一组</Button>
+          {id ? null : (
+            <Button onClick={() => void restart()} loading={busy}>
+              {done === 'round_complete' ? '再过一轮' : '再来一组'}
+            </Button>
+          )}
         </div>
       </div>,
     );
   }
-  if (!card) return null;
 
-  const cloze = card.type === 'cloze' ? clozeSegments(card.clozeText) : [];
-  const [answerLead, answerRest] = card.type === 'qa' ? splitAnswer(card.back) : ['', ''];
-  const question = card.type === 'qa' || card.type === 'compare' ? card.front || card.title : card.title;
   const source = card.questions[0] ? sourceLabel(card.questions[0]) : card.knowledgePoints[0]?.name ?? '';
   const currentRating = ratings[card.id] ?? null;
   const toggle = () => {
-    // iOS 点一下只是“停住惯性滚动”也会补发 click，刚滚完的 260ms 内不翻转
     if (Date.now() - lastScrollAt.current < 260) return;
     setRevealed((value) => !value);
   };
 
-  // 正面（未翻）：只有题目，居中；不再重复显示自动生成的标题（挖空卡的标题就是正文前缀）
-  const frontFace = (
-    <div className="flex w-full flex-col items-center">
-      <div className="reading reading-strong w-full whitespace-pre-wrap text-center text-foreground">
-        {richText(question)}
-        {card.type === 'trap' && card.trap ? <span>“{richText(card.trap.statement)}”</span> : null}
-      </div>
-    </div>
-  );
-
-  // 背面（翻后）：题目在上、内容在下，整体靠左，中间一条横线分隔
-  const backStem =
-    card.type === 'cloze'
-      ? ''
-      : card.type === 'trap' && card.trap?.statement
-        ? `“${card.trap.statement}”`
-        : question;
-
-  const backFace = (
-    // 题干和正文是一个整体：题干贴着自己下面那块的上沿，整块在卡片里垂直居中
-    <div className="flex min-h-full w-full flex-col justify-center gap-3 text-left">
-      {backStem ? (
-        <p className="reading-sm w-full shrink-0 whitespace-pre-wrap border-b border-border pb-2.5 text-left font-medium text-foreground">
-          {richText(backStem)}
-        </p>
-      ) : null}
-      <div className="flex flex-col gap-3">
-      {card.type === 'qa' && answerRest ? (
-        <>
-          <p className="reading reading-strong w-full whitespace-pre-wrap text-left text-[calc(var(--reading-size)+1px)] text-foreground">
-            {richText(answerLead)}
-          </p>
-          <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerRest)}</p>
-        </>
-      ) : null}
-      {card.type === 'qa' && !answerRest ? (
-        <p className="reading w-full whitespace-pre-wrap text-left text-foreground">{richText(answerLead)}</p>
-      ) : null}
-      {card.type === 'compare' ? (
-        <div className="w-full divide-y divide-border">
-          {card.compare.map((item, i) => (
-            <div key={i} className="py-3 text-left first:pt-0 last:pb-0">
-              <div className="reading reading-strong text-left text-foreground">{richText(item.label)}</div>
-              <p className="reading-sm mt-1 whitespace-pre-wrap text-left text-foreground">{richText(item.content)}</p>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {card.type === 'trap' && card.trap ? (
-        <div className="flex w-full flex-col gap-2 text-left">
-          <p className="reading reading-strong text-left text-foreground">{richText(card.trap.verdict)}</p>
-          <p className="reading-sm whitespace-pre-wrap text-left text-foreground">{richText(card.trap.explanation)}</p>
-          {card.trap.correction ? (
-            <p className="text-left text-label leading-6 text-muted-foreground">{richText(card.trap.correction)}</p>
-          ) : null}
-        </div>
-      ) : null}
-      </div>
-    </div>
-  );
-
   return shell(
     <>
-      <div className="app-card mt-3 flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-        <div className="relative min-h-0 flex-1 [perspective:1600px]">
-          <div
-            role={flippable ? 'button' : undefined}
-            tabIndex={flippable ? 0 : undefined}
-            aria-label={flippable ? (revealed ? '收起答案' : '查看答案') : undefined}
-            onClick={flippable ? toggle : undefined}
-            onKeyDown={
-              flippable
-                ? (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      toggle();
-                    }
-                  }
-                : undefined
-            }
-            className={cn(
-              'absolute inset-0 h-full w-full [transform-style:preserve-3d] focus-visible:outline-none',
-              flippable && 'cursor-pointer transition-transform duration-500',
-              flippable && revealed && !isCloze && '[transform:rotateY(180deg)]',
-            )}
-          >
-            {/* 正面：没翻之前题目居中 */}
-            <span
-              className={cn(
-                'absolute inset-0 flex flex-col rounded-2xl bg-card p-6 [backface-visibility:hidden]',
-                isCloze && '[backface-visibility:visible]',
-              )}
-            >
-              <OverlayScroll className="w-full flex-1" innerClassName="px-1" onScroll={noteScroll}>
-                {isCloze ? (
-                  <div className="flex min-h-full w-full flex-col justify-center">
-                    <p
-                      className={cn(
-                        'reading whitespace-pre-wrap text-foreground',
-                        revealed || !flippable ? 'text-left' : 'text-center',
-                      )}
-                    >
-                      {cloze.map((segment, i) =>
-                        segment.hidden ? (
-                          revealed ? (
-                            <mark key={i} className="mx-0.5 rounded bg-success-soft px-1 font-semibold text-success">
-                              {segment.text}
-                            </mark>
-                          ) : (
-                            <span
-                              key={i}
-                              aria-hidden
-                              className="mx-0.5 inline-block w-[3.5em] border-b border-foreground/40 align-middle"
-                            />
-                          )
-                        ) : (
-                          <span key={i}>{segment.text}</span>
-                        ),
-                      )}
-                    </p>
-                  </div>
-                ) : flippable ? (
-                  <div className="flex min-h-full w-full flex-col justify-center">{frontFace}</div>
-                ) : (
-                  <div className="flex min-h-full w-full flex-col">{backFace}</div>
-                )}
-              </OverlayScroll>
-            </span>
-
-            {/* 背面：题目在上、正文在下（正文垂直居中），全部靠左 */}
-            {isCloze || !flippable ? null : (
-              <span className="absolute inset-0 flex flex-col rounded-2xl bg-card p-6 [backface-visibility:hidden] [transform:rotateY(180deg)]">
-                <OverlayScroll className="w-full flex-1" innerClassName="px-1" onScroll={noteScroll}>
-                  {backFace}
-                </OverlayScroll>
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center justify-center gap-1.5 px-4 py-2">
+      <CardFace
+        className="mt-3"
+        card={card}
+        revealed={revealed}
+        flippable={flippable}
+        onToggle={toggle}
+        onScroll={noteScroll}
+        footer={
           <span className="truncate text-meta text-muted-foreground">{source || CARD_TYPE_LABELS[card.type]}</span>
-          <button
-            type="button"
-            aria-label={card.favorite ? '取消收藏' : '收藏这个知识点'}
-            aria-pressed={card.favorite}
-            onClick={() => void toggleFavorite()}
-            className="-my-1 shrink-0 rounded-md p-1 transition-colors active:scale-95"
-          >
-            <Star
-              className={cn('size-4', card.favorite ? 'fill-current text-foreground' : 'text-muted-foreground/50')}
-              strokeWidth={1.8}
-            />
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       <div className="shrink-0 space-y-2 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-3">
-        <div className="grid grid-cols-3 gap-2">
-          {RATINGS.map((rating) => {
-            const active = currentRating === rating.value;
-            return (
-              <button
-                key={rating.value}
-                type="button"
-                disabled={busy}
-                aria-pressed={active}
-                onClick={() => void rate(rating.value)}
-                className={cn(
-                  'h-11 rounded-xl border text-body font-semibold transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] disabled:opacity-60',
-                  active
-                    ? 'border-foreground bg-foreground text-background'
-                    : 'border-border bg-card text-foreground [@media(hover:hover)]:hover:bg-muted/60',
-                )}
-              >
-                {rating.label}
-              </button>
-            );
-          })}
-        </div>
+        {nextError ? (
+          <p className="px-1 text-meta text-destructive">
+            {nextError}
+            <button type="button" onClick={() => setNextError(null)} className="ml-1.5 underline underline-offset-2">
+              知道了
+            </button>
+          </p>
+        ) : null}
+        <CardRatingButtons value={currentRating} busy={busy} onRate={(rating) => void rate(rating)} />
         <div className="grid grid-cols-2 gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={index === 0}
-            onClick={prev}
-            className="h-11 rounded-xl text-label"
-          >
+          <Button type="button" variant="secondary" disabled={cursor === 0} onClick={prev} className="h-11 rounded-xl text-label">
             上一题
           </Button>
           <Button
             type="button"
             onClick={() => void next()}
-            loading={loadingMore && index + 1 >= cards.length}
+            loading={busy}
+            disabled={!currentRating}
             className="h-11 rounded-xl text-body font-semibold"
           >
             下一题

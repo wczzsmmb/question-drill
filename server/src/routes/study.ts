@@ -18,10 +18,10 @@ import {
   deleteCard,
   getCard,
   listCards,
-  reviewCard,
   updateCard,
   updateSuggestion,
 } from '../services/cardService.js';
+import { nextCard, startSession, submitAttempt, submitSingleAttempt, type StudyScope } from '../services/scheduler.js';
 import { setCardFavorite } from '../services/favoriteService.js';
 import { bool, num, requireNum, type AppContext } from './context.js';
 
@@ -186,8 +186,92 @@ export function studyRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post('/cards/:id/review', (req) => {
     const id = requireNum((req.params as { id: string }).id, '卡片');
-    const body = parse(z.object({ rating: z.enum(['again', 'hard', 'good', 'seen']) }), req.body);
-    return reviewCard(db(), id, body.rating);
+    const body = parse(
+      z.object({
+        rating: z.enum(['again', 'hard', 'good', 'seen']),
+        attemptId: z.string().min(1).optional(),
+        host: z.enum(['single', 'roam']).optional(),
+      }),
+      req.body,
+    );
+    return submitSingleAttempt(db(), id, body.rating, { attemptId: body.attemptId, host: body.host ?? 'single' });
+  });
+
+  // ── 背诵会话：本轮快刷 / 只复习 ────────────────────────────────
+  const scopeSchema = z.object({
+    mode: z.enum(['study', 'review']).optional(),
+    random: z.boolean().optional(),
+    type: z.string().optional(),
+    excludeTypes: z.array(z.string()).optional(),
+    studyRequirement: z.string().optional(),
+    knowledgePointId: z.number().nullish(),
+    paperId: z.number().nullish(),
+    collectionId: z.number().nullish(),
+    source: z.enum(['wrong', 'repeated', 'lucky', 'dontknow', 'due', 'unseen', 'reviewed']).nullish(),
+    search: z.string().optional(),
+    favorite: z.boolean().nullish(),
+  });
+
+  function toScope(body: z.infer<typeof scopeSchema>): StudyScope {
+    return {
+      mode: body.mode,
+      random: body.random,
+      type: body.type,
+      excludeTypes: body.excludeTypes,
+      studyRequirement: body.studyRequirement,
+      knowledgePointId: body.knowledgePointId ?? undefined,
+      paperId: body.paperId ?? undefined,
+      collectionId: body.collectionId ?? undefined,
+      source: (body.source ?? undefined) as never,
+      search: body.search,
+      favorite: body.favorite ?? undefined,
+    };
+  }
+
+  app.post('/study/session', (req) => {
+    const body = parse(
+      z.object({ scope: scopeSchema.default({}), groupSize: z.number().optional() }),
+      req.body ?? {},
+    );
+    return startSession(db(), toScope(body.scope), { groupSize: body.groupSize });
+  });
+
+  app.get('/study/next', (req) => {
+    const q = req.query as Record<string, string>;
+    const sessionId = requireNum(q.sessionId, '会话');
+    return nextCard(db(), sessionId, { shown: num(q.shown) });
+  });
+
+  app.post('/study/attempt', (req) => {
+    const body = parse(
+      z.object({
+        sessionId: z.number(),
+        attemptId: z.string().min(1),
+        cardId: z.number(),
+        rating: z.enum(['again', 'hard', 'good', 'seen']),
+      }),
+      req.body,
+    );
+    return submitAttempt(db(), {
+      sessionId: body.sessionId,
+      attemptId: body.attemptId,
+      cardId: body.cardId,
+      rating: body.rating,
+      host: 'study',
+    });
+  });
+
+  // 「只复习」直接刷到期卡时用：不带会话也能看一眼还有多少到期
+  app.get('/study/due', (req) => {
+    const q = req.query as Record<string, string>;
+    return cardProgress(db(), {
+      type: q.type,
+      excludeTypes: q.excludeTypes ? q.excludeTypes.split(',').filter(Boolean) : undefined,
+      studyRequirement: q.studyRequirement,
+      collectionId: num(q.collectionId),
+      paperId: num(q.paperId),
+      source: 'due',
+    });
   });
 
   app.post('/cards/:id/acknowledge-source', (req) => {

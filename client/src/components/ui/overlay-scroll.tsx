@@ -96,7 +96,7 @@ export function OverlayScroll({
       <div
         aria-hidden
         className={cn(
-          'pointer-events-none absolute right-0 top-0 w-[3px] rounded-full bg-foreground/25 transition-opacity duration-300',
+          'pointer-events-none absolute right-1 top-1 w-[3px] rounded-full bg-foreground/25 transition-opacity duration-300',
           bar.visible ? 'opacity-100' : 'opacity-0',
         )}
         style={{ height: bar.height, transform: `translateY(${bar.top}px)` }}

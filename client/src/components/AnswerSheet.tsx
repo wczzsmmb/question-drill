@@ -1,5 +1,6 @@
 import type { PracticeQuestion } from '../types';
 import { cn } from '../lib/cn';
+import { isBlankQuestion } from '../lib/answerValue';
 
 export type AnswerState = 'correct' | 'wrong' | 'unanswered' | 'answered' | 'blank';
 
@@ -32,29 +33,41 @@ const STATE_LABELS: Record<AnswerState, string> = {
   blank: '未答',
 };
 
-/** 答题卡：按单选题 / 多选题分组的题号网格，点题号即跳题 */
+/** 答题卡：按填空题 / 单选题 / 多选题分组的题号网格，点题号即跳题 */
 export function AnswerSheet({
   questions,
+  cards = [],
+  currentPosition,
   currentId,
   reveal,
   onJump,
   className,
 }: {
   questions: PracticeQuestion[];
+  /** 混在里面的知识点卡题号（漫游才有），不参与对错统计 */
+  cards?: number[];
+  /** 当前所在的题号：卡片题没有 question id，用题号判断高亮 */
+  currentPosition?: number;
   currentId?: number;
   reveal: boolean;
   onJump: (position: number) => void;
   className?: string;
 }) {
+  // 填空题的 type 也是 single，靠 blankCount 区分，不能算进单选题
   const groups = [
-    { type: 'single' as const, label: '单选题', items: questions.filter((question) => question.type === 'single') },
-    { type: 'multi' as const, label: '多选题', items: questions.filter((question) => question.type === 'multi') },
+    { key: 'blank', label: '填空题', items: questions.filter((question) => isBlankQuestion(question)) },
+    {
+      key: 'single',
+      label: '单选题',
+      items: questions.filter((question) => question.type === 'single' && !isBlankQuestion(question)),
+    },
+    { key: 'multi', label: '多选题', items: questions.filter((question) => question.type === 'multi') },
   ].filter((group) => group.items.length > 0);
 
   return (
     <div className={cn('space-y-3', className)}>
       {groups.map((group) => (
-        <div key={group.type}>
+        <div key={group.key}>
           <div className="flex items-center justify-between text-meta tabular-nums text-muted-foreground">
             <span>{group.label}</span>
             <span>{group.items.length} 题</span>
@@ -62,7 +75,7 @@ export function AnswerSheet({
           <div className="mt-1.5 grid grid-cols-7 gap-1.5">
             {group.items.map((question) => {
               const state = answerStateOf(question, reveal);
-              const isCurrent = question.id === currentId;
+              const isCurrent = currentPosition !== undefined ? question.position === currentPosition : question.id === currentId;
               const isAnswered = state === 'answered' || state === 'correct' || state === 'wrong';
               // cn 是纯拼接（不是 twMerge），同一属性只能出现一次：当前题单独一套
               const skin = isCurrent
@@ -95,6 +108,37 @@ export function AnswerSheet({
           </div>
         </div>
       ))}
+
+      {cards.length > 0 ? (
+        <div>
+          <div className="flex items-center justify-between text-meta tabular-nums text-muted-foreground">
+            <span>知识点卡</span>
+            <span>{cards.length} 张</span>
+          </div>
+          <div className="mt-1.5 grid grid-cols-7 gap-1.5">
+            {cards.map((position) => {
+              const isCurrent = currentPosition === position;
+              return (
+                <button
+                  key={`card-${position}`}
+                  type="button"
+                  onClick={() => onJump(position)}
+                  aria-label={`第 ${position} 道，知识点卡`}
+                  aria-current={isCurrent ? 'true' : undefined}
+                  className={cn(
+                    'flex aspect-square w-full items-center justify-center rounded-lg border text-title font-medium tabular-nums transition-[transform,background-color,border-color] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 focus-visible:ring-offset-2',
+                    isCurrent
+                      ? 'border-foreground bg-foreground font-semibold text-background'
+                      : 'border-dashed border-border bg-card text-muted-foreground',
+                  )}
+                >
+                  {position}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

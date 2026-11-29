@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { type DB, nowIso } from '../db/index.js';
 import { HttpError, badRequest, conflict, notFound, parseJson } from '../lib/http.js';
+import { sampleByWeight } from '../lib/weighted-sample.js';
 import type { QuestionSnapshot } from '../types.js';
 import { listAnnotations, type AnnotationView } from './annotationService.js';
 import { selectMistakeQuestionIds } from './mistakeService.js';
@@ -19,12 +20,16 @@ export interface CreateSessionInput {
   optionOrder: 'original' | 'random';
   questionType?: 'all' | 'single' | 'multi';
   durationMinutes?: number | null;
-  scopeRef?: { sourceSessionId?: number; label?: string };
+  scopeRef?: { sourceSessionId?: number; label?: string; roamFilter?: unknown };
   questionIds?: number[];
   /** 自定义题目来自漫游/组卷时，成套卷要按整卷计分 */
   graded?: boolean;
   /** 漫游：不计题量、随时交卷，满分按已答算 */
   roam?: boolean;
+  /** 混进来的知识点卡（不判分，只占一个题号位置） */
+  cardIds?: number[];
+  /** 每隔多少道题插一张卡，默认 5 */
+  cardEvery?: number;
   include?: { lucky?: boolean; dontKnow?: boolean; unanswered?: boolean };
 }
 
@@ -141,6 +146,30 @@ function assertOptionSelection(db: DB, pq: { option_order: string; type: string 
   if (unique.some((id) => !allowed.has(id))) throw badRequest('答案包含不属于本题的选项');
   if (pq.type === 'single' && unique.length > 1) throw badRequest('单选题只能选择一个选项');
   return unique;
+}
+
+/** 旧快照没有 blank 字段时按 0/[] 处理，仍然走原来的选择题逻辑。 */
+function blankSpec(snapshot: QuestionSnapshot): { count: number; answers: string[] } {
+  const raw = snapshot as Partial<QuestionSnapshot>;
+  const count = Number(raw.blankCount ?? 0);
+  const answers = Array.isArray(raw.blankAnswer) ? raw.blankAnswer.map((item) => String(item)) : [];
+  return { count: Number.isFinite(count) && count > 0 ? Math.floor(count) : 0, answers };
+}
+
+function assertBlankAnswer(snapshot: QuestionSnapshot, answer: unknown): string[] {
+  const { count } = blankSpec(snapshot);
+  if (!Array.isArray(answer)) throw badRequest('填空题答案必须是字符串数组');
+  if (answer.length !== count) throw badRequest(`填空题需要填写 ${count} 个答案`);
+  if (answer.some((item) => typeof item !== 'string')) throw badRequest('填空题答案必须是字符串数组');
+  return answer as string[];
+}
+
+function loadSnapshot(db: DB, versionId: unknown): QuestionSnapshot {
+  const version = db.prepare('SELECT snapshot FROM question_versions WHERE id = ?').get(versionId) as
+    | { snapshot: string }
+    | undefined;
+  if (!version) throw badRequest('题目缺少版本快照，请在题库中重新保存该题');
+  return parseJson<QuestionSnapshot>(version.snapshot, {} as QuestionSnapshot);
 }
 
 interface LoadedQuestion {
@@ -351,7 +380,28 @@ export function createSession(db: DB, input: CreateSessionInput) {
         at,
       );
     const sessionId = Number(info.lastInsertRowid);
-    ordered.forEach((q, index) => {
+
+    // 题目和知识点卡混排：每 cardEvery 道题后面插一张卡，卡不判分，只占一个「第几道」的位置
+    const cardIds = Array.from(new Set(input.cardIds ?? []));
+    const every = Math.max(1, Math.round(input.cardEvery ?? 5));
+    const slots: ({ kind: 'question'; question: (typeof ordered)[number] } | { kind: 'card'; cardId: number })[] = [];
+    let cardCursor = 0;
+    ordered.forEach((question, index) => {
+      slots.push({ kind: 'question', question });
+      if (cardIds.length > 0 && (index + 1) % every === 0 && cardCursor < cardIds.length) {
+        slots.push({ kind: 'card', cardId: cardIds[cardCursor++] });
+      }
+    });
+    while (cardCursor < cardIds.length) slots.push({ kind: 'card', cardId: cardIds[cardCursor++] });
+
+    slots.forEach((slot, index) => {
+      if (slot.kind === 'card') {
+        db.prepare(
+          'INSERT OR IGNORE INTO practice_session_cards (session_id, card_id, position) VALUES (?, ?, ?)',
+        ).run(sessionId, slot.cardId, index + 1);
+        return;
+      }
+      const q = slot.question;
       db.prepare(
         `INSERT INTO practice_session_questions
           (session_id, question_id, question_version_id, source_paper_id, source_paper_name, position,
@@ -391,8 +441,39 @@ export interface RoamFilter {
   collectionIds?: number[];
   paperIds?: number[];
   questionType?: 'all' | 'single' | 'multi';
+  /** 题型多选：single 排除填空（填空在库里也是 single），blank 只取填空 */
+  questionTypes?: ('single' | 'multi' | 'blank')[];
   favorite?: boolean;
   search?: string;
+  /** 平衡作答：作答次数少的先来（会关掉随机题序） */
+  balanced?: boolean;
+  /** 混入知识点卡（不判分） */
+  cards?: boolean;
+  /** 每多少道题插一张卡，默认 5 */
+  cardEvery?: number;
+  /** 卡的范围：卡型（qa/cloze/compare/trap）与来源题集 */
+  cardTypes?: string[];
+  cardCollectionIds?: number[];
+  /** 这一组抽多少题，默认 33 */
+  maxQuestions?: number;
+  /** 整卷评分（交卷才看解析）或逐题反馈（答完立即看答案） */
+  feedback?: 'whole_paper' | 'per_question';
+  /**
+   * 加权规则：命中的题被抽中的概率乘以 factor（可以叠加，连乘）。
+   * 只影响抽样概率，不改变题库范围。
+   */
+  weights?: RoamWeight[];
+}
+
+/** 一条加权规则：某个范围命中时把权重乘以 factor */
+export interface RoamWeight {
+  kind: 'wrong' | 'self' | 'unseen' | 'favorite' | 'type' | 'collection' | 'paper';
+  /** 命中时的权重乘数；1 等于不加权 */
+  factor: number;
+  minWrong?: number;
+  level?: 'understand' | 'lucky' | 'dont_know';
+  type?: 'single' | 'multi' | 'blank';
+  ids?: number[];
 }
 
 export interface RoamSessionInput {
@@ -404,7 +485,7 @@ export interface RoamSessionInput {
 
 const SELF_LABELS: Record<string, string> = { understand: '掌握', lucky: '侥幸', dont_know: '不会' };
 
-function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; label: string } {
+function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; label: string; orderBy: string } {
   const cond: string[] = [];
   const params: unknown[] = [];
   const parts: string[] = [];
@@ -432,10 +513,21 @@ function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; la
     cond.push(`q.paper_id IN (${filter.paperIds.map(() => '?').join(', ')})`);
     params.push(...filter.paperIds);
   }
-  if (filter.questionType && filter.questionType !== 'all') {
-    cond.push('q.type = ?');
-    params.push(filter.questionType);
-    parts.push(filter.questionType === 'single' ? '单选' : '多选');
+  const types = new Set(filter.questionTypes ?? []);
+  if (types.size === 0 && filter.questionType && filter.questionType !== 'all') types.add(filter.questionType);
+  if (types.size > 0) {
+    const branches: string[] = [];
+    if (types.has('single')) branches.push("(q.type = 'single' AND q.blank_count = 0)");
+    if (types.has('multi')) branches.push("q.type = 'multi'");
+    if (types.has('blank')) branches.push('q.blank_count > 0');
+    if (branches.length > 0) {
+      cond.push(`(${branches.join(' OR ')})`);
+      parts.push(
+        [...types]
+          .map((type) => (type === 'single' ? '单选' : type === 'multi' ? '多选' : '填空'))
+          .join('/'),
+      );
+    }
   }
   if (filter.favorite) {
     cond.push('q.favorite = 1');
@@ -447,6 +539,7 @@ function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; la
     parts.push(`搜索「${filter.search.trim()}」`);
   }
 
+  const orderBy = filter.balanced ? 'ORDER BY COALESCE(att.attempts, 0) ASC, COALESCE(att.wrong, 0) DESC, q.id' : '';
   const sql = `SELECT q.id
      FROM questions q
      JOIN papers p ON p.id = q.paper_id
@@ -459,13 +552,52 @@ function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; la
      LEFT JOIN question_marks qm ON qm.question_id = q.id
      WHERE ${cond.length ? cond.join(' AND ') : '1 = 1'}`;
 
-  return { sql, params, label: parts.length ? parts.join(' · ') : '全部题库' };
+  const labels = parts.length ? parts.join(' · ') : '全部题库';
+  return { sql, params, label: filter.balanced ? `平衡作答 · ${labels}` : labels, orderBy };
 }
 
-/** 筛选条件命中多少题（给漫游页实时显示用，不建卷） */
-export function countRoamPool(db: DB, filter: RoamFilter = {}): number {
+/**
+ * 漫游取卡的条件：卡可以直接挂在题集上（cards.collection_id），
+ * 也可以由题集里的题反查出来（card_questions / card_knowledge）。
+ * 给了卡片「来源题集」就按题集走，没给就取跟当前题库关联的卡。
+ */
+function roamCardCond(filter: RoamFilter, poolSql: string, poolParams: unknown[]) {
+  const cond: string[] = [];
+  const params: unknown[] = [];
+  if (filter.cardTypes?.length) {
+    cond.push(`c.type IN (${filter.cardTypes.map(() => '?').join(', ')})`);
+    params.push(...filter.cardTypes);
+  }
+  const collectionIds = filter.cardCollectionIds ?? [];
+  if (collectionIds.length) {
+    const ph = collectionIds.map(() => '?').join(', ');
+    cond.push(
+      `(c.collection_id IN (${ph})
+        OR EXISTS (SELECT 1 FROM card_questions cq JOIN questions q ON q.id = cq.question_id
+          JOIN papers p ON p.id = q.paper_id WHERE cq.card_id = c.id AND p.collection_id IN (${ph}))
+        OR EXISTS (SELECT 1 FROM card_knowledge ck JOIN question_knowledge qk ON qk.knowledge_point_id = ck.knowledge_point_id
+          JOIN questions q ON q.id = qk.question_id JOIN papers p ON p.id = q.paper_id
+          WHERE ck.card_id = c.id AND p.collection_id IN (${ph})))`,
+    );
+    params.push(...collectionIds, ...collectionIds, ...collectionIds);
+  } else {
+    cond.push(`EXISTS (SELECT 1 FROM card_questions cq WHERE cq.card_id = c.id AND cq.question_id IN (${poolSql}))`);
+    params.push(...poolParams);
+  }
+  return { cond, params };
+}
+
+/** 筛选条件命中多少题、能带出多少张知识点卡（给漫游页实时显示用，不建卷） */
+export function countRoamPool(db: DB, filter: RoamFilter = {}): { total: number; cards: number } {
   const { sql, params } = roamCondition(filter);
-  return (db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get(...params) as { n: number }).n;
+  const total = (db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get(...params) as { n: number }).n;
+  if (!filter.cards) return { total, cards: 0 };
+  const every = Math.max(1, Math.round(filter.cardEvery ?? 5));
+  const { cond, params: cardParams } = roamCardCond(filter, sql, params);
+  const cards = (
+    db.prepare(`SELECT COUNT(*) AS n FROM cards c WHERE ${cond.join(' AND ')}`).get(...cardParams) as { n: number }
+  ).n;
+  return { total, cards: Math.min(cards, Math.max(Math.floor(total / every), total > 0 ? 1 : 0)) };
 }
 
 /**
@@ -473,11 +605,137 @@ export function countRoamPool(db: DB, filter: RoamFilter = {}): number {
  * 条件可叠加（错题次数 / 未练过 / 自评 / 题集多选 / 套卷多选 / 题型 / 收藏 / 关键词），
  * 前端一次只向服务端要 33 题，不会一次卸下几百道题。
  */
+/** 从条件命中的题里挑出关联的知识点卡（可按卡型、题集收窄） */
+function roamCards(db: DB, poolSql: string, poolParams: unknown[], filter: RoamFilter, limit: number, excludeSessionId?: number) {
+  const { cond, params } = roamCardCond(filter, poolSql, poolParams);
+  if (excludeSessionId) {
+    cond.push('c.id NOT IN (SELECT card_id FROM practice_session_cards WHERE session_id = ?)');
+    params.push(excludeSessionId);
+  }
+  // 漫游里混进来的卡也走背诵的成熟度排期：到期的先来（到期日早的优先、同日收藏靠前），
+  // 其余随机——否则档位在漫游里等于没生效。
+  const nowIso = new Date().toISOString();
+  params.push(nowIso, limit);
+  return (
+    db
+      .prepare(
+        `SELECT c.id FROM cards c
+         LEFT JOIN card_progress p ON p.card_id = c.id
+         WHERE ${cond.join(' AND ')}
+         ORDER BY CASE WHEN p.due_at IS NOT NULL AND p.due_at <= ? THEN 0 ELSE 1 END,
+           COALESCE(p.due_day, '9999-12-31') ASC, c.favorite DESC, RANDOM()
+         LIMIT ?`,
+      )
+      .all(...params) as { id: number }[]
+  ).map((row) => row.id);
+}
+
+/** 当前题库里每道题的「加权判断依据」：错题次数 / 自评 / 收藏 / 所属题集套卷 / 题型 */
+interface RoamPoolRow {
+  id: number;
+  wrong: number;
+  attempts: number;
+  level: string | null;
+  favorite: number;
+  paper_id: number;
+  collection_id: number;
+  type: string;
+  blank_count: number;
+}
+
+function roamPoolRows(db: DB, poolSql: string, poolParams: unknown[]): RoamPoolRow[] {
+  return db
+    .prepare(
+      `SELECT q.id, COALESCE(att.wrong, 0) AS wrong, COALESCE(att.attempts, 0) AS attempts, qm.level AS level,
+         q.favorite AS favorite, q.paper_id AS paper_id, p.collection_id AS collection_id,
+         q.type AS type, q.blank_count AS blank_count
+       FROM questions q
+       JOIN papers p ON p.id = q.paper_id
+       LEFT JOIN (
+         SELECT question_id, COUNT(*) AS attempts,
+           SUM(CASE WHEN result = 'wrong' THEN 1 ELSE 0 END) AS wrong
+         FROM question_attempts GROUP BY question_id
+       ) att ON att.question_id = q.id
+       LEFT JOIN question_marks qm ON qm.question_id = q.id
+       WHERE q.id IN (${poolSql})`,
+    )
+    .all(...poolParams) as RoamPoolRow[];
+}
+
+/** 一条加权规则是否命中这道题 */
+function roamWeightHit(row: RoamPoolRow, rule: RoamWeight): boolean {
+  switch (rule.kind) {
+    case 'wrong':
+      return row.wrong >= Math.max(1, Math.round(rule.minWrong ?? 1));
+    case 'self':
+      return !!rule.level && row.level === rule.level;
+    case 'unseen':
+      return row.attempts === 0;
+    case 'favorite':
+      return Number(row.favorite) === 1;
+    case 'type':
+      if (rule.type === 'blank') return row.blank_count > 0;
+      if (rule.type === 'multi') return row.type === 'multi';
+      if (rule.type === 'single') return row.type === 'single' && row.blank_count === 0;
+      return false;
+    case 'collection':
+      return (rule.ids ?? []).includes(row.collection_id);
+    case 'paper':
+      return (rule.ids ?? []).includes(row.paper_id);
+    default:
+      return false;
+  }
+}
+
+/** 只留下真正会改变概率的规则（倍数 1 等同于没加） */
+function activeWeights(filter: RoamFilter): RoamWeight[] {
+  return (filter.weights ?? []).filter((rule) => Number.isFinite(rule.factor) && rule.factor > 0 && rule.factor !== 1);
+}
+
+/**
+ * 从命中的题库里抽一组题：
+ * - 没加权重：原来的口径（平衡作答按作答次数升序，否则纯随机）；
+ * - 加了权重：先算每题权重（命中多条规则就连乘），再做加权随机抽样。
+ * 加权时忽略「平衡作答」的顺序，避免两套排序打架。
+ */
+function pickRoamIds(
+  db: DB,
+  poolSql: string,
+  poolParams: unknown[],
+  filter: RoamFilter,
+  count: number,
+  orderBy: string,
+  exclude?: Set<number>,
+): number[] {
+  const weights = activeWeights(filter);
+  if (weights.length === 0) {
+    const rows = db.prepare(`${poolSql} ${filter.balanced ? orderBy : 'ORDER BY RANDOM()'}`).all(...poolParams) as {
+      id: number;
+    }[];
+    const free = exclude?.size ? rows.filter((row) => !exclude.has(row.id)) : rows;
+    return free.slice(0, Math.max(1, Math.round(count))).map((row) => row.id);
+  }
+  const scored = roamPoolRows(db, poolSql, poolParams)
+    .filter((row) => !exclude?.has(row.id))
+    .map((row) => ({
+      id: row.id,
+      weight: weights.reduce((weight, rule) => (roamWeightHit(row, rule) ? weight * rule.factor : weight), 1),
+    }));
+  return sampleByWeight(scored, Math.max(1, Math.round(count)));
+}
+
 export function createRoamSession(db: DB, input: RoamSessionInput) {
   const filter = input.filter ?? {};
-  const { sql, params, label } = roamCondition(filter);
-  const rows = db.prepare(`${sql} ORDER BY RANDOM()`).all(...params) as { id: number }[];
-  if (rows.length === 0) throw badRequest('当前筛选条件没有题目');
+  const { sql, params, label, orderBy } = roamCondition(filter);
+  // 一次一组：默认只抽 33 题，做完可以「继续」再抽 33 题
+  const groupSize = Math.max(1, Math.round(filter.maxQuestions ?? 33));
+  const questionIds = pickRoamIds(db, sql, params, filter, groupSize, orderBy);
+  if (questionIds.length === 0) throw badRequest('当前筛选条件没有题目');
+  const cardEvery = filter.cards ? Math.max(1, Math.round(filter.cardEvery ?? 5)) : 0;
+  const cardIds =
+    cardEvery > 0
+      ? roamCards(db, sql, params, filter, Math.min(Math.max(Math.floor(questionIds.length / cardEvery), 1), 100))
+      : [];
 
   const nameParts: string[] = [];
   if (filter.collectionIds?.length) {
@@ -495,20 +753,138 @@ export function createRoamSession(db: DB, input: RoamSessionInput) {
   const suffix = [nameParts.join(' / '), label === '全部题库' && nameParts.length > 0 ? null : label]
     .filter(Boolean)
     .join(' · ');
-  const title = `漫游 · ${suffix || '全部题库'}`;
+  const rawTitle = `漫游 · ${suffix || '全部题库'}`;
+  const title = rawTitle.length > 22 ? `${rawTitle.slice(0, 21)}…` : rawTitle;
 
   return createSession(db, {
     kind: 'custom',
     // 题集名已经写进 title，这里不再传 collectionId（否则标题会重复一遍题集名）
-    feedback: 'whole_paper',
-    questionOrder: input.questionOrder ?? 'random',
+    feedback: filter.feedback === 'per_question' ? 'per_question' : 'whole_paper',
+    // 平衡作答要看「少的先来」，这时不再打乱题序
+    questionOrder: filter.balanced ? 'original' : (input.questionOrder ?? 'random'),
     optionOrder: input.optionOrder ?? 'original',
     durationMinutes: input.durationMinutes,
-    questionIds: rows.map((row) => row.id),
+    questionIds,
+    cardIds,
+    cardEvery,
     graded: true,
     roam: true,
-    scopeRef: { label: title },
+    scopeRef: { label: title, roamFilter: filter },
   });
+}
+
+/** 继续再来一组：按建卷时存下的条件再抽一批，追加到同一份卷子里 */
+export function appendRoamQuestions(db: DB, sessionId: number, count = 33) {
+  const session = rawSession(db, sessionId);
+  if (session.scope !== 'roam') throw badRequest('只有漫游可以继续追加');
+  if (session.status !== 'in_progress') throw badRequest('练习已结束，无法继续');
+  const scopeRef = parseJson<{ roamFilter?: RoamFilter }>(session.scope_ref as string, {});
+  const filter = scopeRef.roamFilter ?? {};
+  const { sql, params, orderBy } = roamCondition(filter);
+  const existing = new Set(
+    (db.prepare('SELECT question_id FROM practice_session_questions WHERE session_id = ?').all(sessionId) as {
+      question_id: number;
+    }[]).map((row) => row.question_id),
+  );
+  const picked = pickRoamIds(db, sql, params, filter, count, orderBy, existing).map((id) => ({ id }));
+  if (picked.length === 0) throw badRequest('符合条件的题已经全部刷完了');
+
+  const cardEvery = filter.cards ? Math.max(1, Math.round(filter.cardEvery ?? 5)) : 0;
+  const cardIds =
+    cardEvery > 0
+      ? roamCards(db, sql, params, filter, Math.min(Math.max(Math.floor(picked.length / cardEvery), 1), 100), sessionId)
+      : [];
+
+  const maxPos = (table: string) =>
+    (db.prepare(`SELECT COALESCE(MAX(position), 0) AS n FROM ${table} WHERE session_id = ?`).get(sessionId) as {
+      n: number;
+    }).n;
+  const base = Math.max(maxPos('practice_session_questions'), maxPos('practice_session_cards'));
+
+  const insertedQuestionIds: number[] = [];
+  db.transaction(() => {
+    const slots: ({ kind: 'question'; id: number } | { kind: 'card'; cardId: number })[] = [];
+    let cardCursor = 0;
+    picked.forEach((row, index) => {
+      slots.push({ kind: 'question', id: row.id });
+      if ((index + 1) % cardEvery === 0 && cardCursor < cardIds.length) {
+        slots.push({ kind: 'card', cardId: cardIds[cardCursor++] });
+      }
+    });
+    while (cardCursor < cardIds.length) slots.push({ kind: 'card', cardId: cardIds[cardCursor++] });
+
+    slots.forEach((slot, index) => {
+      const position = base + index + 1;
+      if (slot.kind === 'card') {
+        db.prepare('INSERT OR IGNORE INTO practice_session_cards (session_id, card_id, position) VALUES (?, ?, ?)').run(
+          sessionId,
+          slot.cardId,
+          position,
+        );
+        return;
+      }
+      const q = loadQuestion(db, slot.id);
+      db.prepare(
+        `INSERT INTO practice_session_questions
+          (session_id, question_id, question_version_id, source_paper_id, source_paper_name, position,
+           original_number, type, score, option_order, answer_ms, analysis_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+      ).run(
+        sessionId,
+        q.id,
+        q.versionId,
+        q.paper_id,
+        q.paper_name,
+        position,
+        q.number,
+        q.type,
+        q.snapshot.score,
+        JSON.stringify(optionIdsInOrder(q.snapshot, session.option_order === 'random')),
+      );
+      insertedQuestionIds.push(q.id);
+    });
+
+    if (Number(session.is_graded)) {
+      const max = (
+        db.prepare('SELECT COALESCE(SUM(score), 0) AS n FROM practice_session_questions WHERE session_id = ?').get(
+          sessionId,
+        ) as { n: number }
+      ).n;
+      db.prepare('UPDATE practice_sessions SET max_score = ?, version = version + 1 WHERE id = ?').run(max, sessionId);
+    }
+    logEvent(db, sessionId, 'append', null, { questions: insertedQuestionIds.length, cards: cardIds.length });
+  })();
+
+  return { added: insertedQuestionIds.length, cards: cardIds.length };
+}
+
+/** 漫游里混进来的知识点卡：只读、不判分、不写复习进度 */
+function cardPracticeView(db: DB, pc: Record<string, unknown>, position: number) {
+  const row = db
+    .prepare(
+      `SELECT c.id, c.type, c.title, c.front, c.back, c.cloze_text, c.compare, c.trap, c.favorite,
+        (SELECT GROUP_CONCAT(k.name, '、') FROM card_knowledge ck JOIN knowledge_points k ON k.id = ck.knowledge_point_id WHERE ck.card_id = c.id) AS kp_names,
+        (SELECT q.stem FROM card_questions cq JOIN questions q ON q.id = cq.question_id WHERE cq.card_id = c.id ORDER BY q.id LIMIT 1) AS source_stem
+       FROM cards c WHERE c.id = ?`,
+    )
+    .get(pc.card_id as number) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    kind: 'card' as const,
+    position,
+    cardId: row.id as number,
+    type: row.type as string,
+    title: (row.title as string) ?? '',
+    front: (row.front as string) ?? '',
+    back: (row.back as string) ?? '',
+    clozeText: (row.cloze_text as string) ?? '',
+    compare: parseJson<unknown[]>(row.compare as string, []),
+    trap: parseJson<Record<string, unknown> | null>(row.trap as string, null),
+    kpNames: ((row.kp_names as string) ?? '').split('、').filter(Boolean),
+    sourceStem: (row.source_stem as string) ?? '',
+    favorite: Number(row.favorite) === 1,
+    revealed: !!pc.revealed_at,
+  };
 }
 
 function buildQuestionView(
@@ -518,14 +894,9 @@ function buildQuestionView(
   revealAll: boolean,
   annotationCache: Map<number, AnnotationView[]>,
 ): Record<string, unknown> {
-  const snapshot = parseJson<QuestionSnapshot>(
-    (
-      db.prepare('SELECT snapshot FROM question_versions WHERE id = ?').get(pq.question_version_id) as {
-        snapshot: string;
-      }
-    ).snapshot,
-    {} as QuestionSnapshot,
-  );
+  const snapshot = loadSnapshot(db, pq.question_version_id);
+  const blank = blankSpec(snapshot);
+  const isBlank = blank.count > 0;
   const optionIds = parseJson<number[]>(pq.option_order as string, []);
   const optionMap = new Map(snapshot.options.map((o) => [o.id, o]));
   const options = optionIds
@@ -534,8 +905,10 @@ function buildQuestionView(
     .map((o) => ({ id: o.id, label: o.label, content: o.content }));
   const submitted = !!pq.submitted_at;
   const reveal = revealAll || submitted;
-  const answer = parseJson<number[]>(pq.answer as string, []);
-  const draft = parseJson<number[]>(pq.draft as string, []);
+  const answer = isBlank
+    ? parseJson<string[]>(pq.answer as string, [])
+    : parseJson<number[]>(pq.answer as string, []);
+  const draft = isBlank ? parseJson<string[]>(pq.draft as string, []) : parseJson<number[]>(pq.draft as string, []);
   const missed = parseJson<number[]>(pq.missed as string, []);
   const extra = parseJson<number[]>(pq.extra as string, []);
   const selfRows = reveal
@@ -564,8 +937,10 @@ function buildQuestionView(
     allowOptionShuffle: snapshot.allowOptionShuffle,
     options,
     optionOrder: session.option_order,
+    blankCount: blank.count,
     submitted,
     submittedAt: pq.submitted_at,
+    needsSelfGrade: isBlank && submitted && (pq.result ?? null) === null,
     draft,
     draftVersion: pq.draft_version,
     draftUpdatedAt: pq.draft_updated_at,
@@ -620,6 +995,7 @@ function buildQuestionView(
     result,
     reveal,
     correctOptionIds: correctIds,
+    ...(isBlank ? { referenceAnswer: blank.answers } : {}),
     answer,
     missed,
     extra,
@@ -658,11 +1034,20 @@ export function getSessionView(db: DB, id: number, opts: { offset?: number; limi
   const allPsqs = db
     .prepare('SELECT * FROM practice_session_questions WHERE session_id = ? ORDER BY position')
     .all(id) as Record<string, unknown>[];
-  const total = allPsqs.length;
+  const allCards = db
+    .prepare('SELECT * FROM practice_session_cards WHERE session_id = ? ORDER BY position')
+    .all(id) as Record<string, unknown>[];
+  // 题目和知识点卡在同一个「第几道」编号里混排
+  const entries: ({ kind: 'question'; position: number; pq: Record<string, unknown> } | { kind: 'card'; position: number; pc: Record<string, unknown> })[] = [
+    ...allPsqs.map((pq) => ({ kind: 'question' as const, position: pq.position as number, pq })),
+    ...allCards.map((pc) => ({ kind: 'card' as const, position: pc.position as number, pc })),
+  ].sort((a, b) => a.position - b.position);
+  const total = entries.length;
   const offset = Math.max(Math.min(opts.offset ?? 0, Math.max(total - 1, 0)), 0);
   const limit = opts.limit && opts.limit > 0 ? Math.min(Math.round(opts.limit), 200) : total;
   // 漫游这类长卷一次只取一窗（默认 33 题），避免一次把几百道题的题干+选项全塞进首屏
-  const psqs = offset === 0 && limit >= total ? allPsqs : allPsqs.slice(offset, offset + limit);
+  const windowEntries = offset === 0 && limit >= total ? entries : entries.slice(offset, offset + limit);
+  const psqs = windowEntries.flatMap((entry) => (entry.kind === 'question' ? [entry.pq] : []));
   const revealAll = session.status === 'completed';
   const annotationCache = new Map<number, AnnotationView[]>();
   if (revealAll) {
@@ -710,20 +1095,47 @@ export function getSessionView(db: DB, id: number, opts: { offset?: number; limi
       : null,
     timer: timerView(session, serverNow),
     questions: psqs.map((pq) => buildQuestionView(db, session, pq, revealAll, annotationCache)),
+    /** 本窗里的知识点卡（不判分，只读） */
+    cards: windowEntries.flatMap((entry) =>
+      entry.kind === 'card' ? [cardPracticeView(db, entry.pc, entry.position)] : [],
+    ),
+    /** 本窗的混排顺序：题目和卡都在里面，前端按 position 走「上一道/下一道」 */
+    items: windowEntries.map((entry) =>
+      entry.kind === 'question'
+        ? { kind: 'question' as const, position: entry.position, questionId: entry.pq.question_id as number }
+        : { kind: 'card' as const, position: entry.position, cardId: entry.pc.card_id as number },
+    ),
     /** 全卷题号索引（只含题号/题型/作答状态），答题卡靠它显示整卷，不受分页影响 */
-    index: allPsqs.map((pq) => ({
-      position: pq.position as number,
-      id: pq.id as number,
-      questionId: pq.question_id as number,
-      type: pq.type as 'single' | 'multi',
-      result: (pq.result as string | null) ?? null,
-      submitted: !!pq.submitted_at,
-      answered: pq.submitted_at
-        ? pq.result !== 'unanswered' && pq.result !== null
-        : parseJson<number[]>(pq.draft as string, []).length > 0,
-    })),
-    window: { offset, limit: psqs.length, total },
+    index: entries.map((entry) =>
+      entry.kind === 'question'
+        ? {
+            kind: 'question' as const,
+            position: entry.position,
+            id: entry.pq.id as number,
+            questionId: entry.pq.question_id as number,
+            type: entry.pq.type as 'single' | 'multi',
+            result: (entry.pq.result as string | null) ?? null,
+            submitted: !!entry.pq.submitted_at,
+            // 填空题提交后 result 先为 null（待自评），仍应算作已答
+            answered: entry.pq.submitted_at
+              ? entry.pq.result !== 'unanswered'
+              : parseJson<unknown[]>(entry.pq.draft as string, []).length > 0,
+          }
+        : {
+            kind: 'card' as const,
+            position: entry.position,
+            id: null,
+            questionId: null,
+            cardId: entry.pc.card_id as number,
+            type: null,
+            result: null,
+            submitted: true,
+            answered: true,
+          },
+    ),
+    window: { offset, limit: windowEntries.length, total },
     total,
+    cardCount: allCards.length,
     summary,
     permissions: {
       canDraft: session.status === 'in_progress',
@@ -739,8 +1151,8 @@ export function getSessionView(db: DB, id: number, opts: { offset?: number; limi
 export function saveDraft(
   db: DB,
   sessionId: number,
-  input: { sessionQuestionId: number; answer: number[]; expectedDraftVersion?: number },
-): { draftVersion: number; draft: number[] } {
+  input: { sessionQuestionId: number; answer: number[] | string[]; expectedDraftVersion?: number },
+): { draftVersion: number; draft: number[] | string[] } {
   const session = rawSession(db, sessionId);
   if (session.status !== 'in_progress') throw badRequest('练习已结束，不能修改草稿');
   const pq = db
@@ -748,13 +1160,19 @@ export function saveDraft(
     .get(input.sessionQuestionId, sessionId) as Record<string, unknown> | undefined;
   if (!pq) throw notFound('题目不在本次练习中');
   if (pq.submitted_at) throw badRequest('本题已提交，答案已锁定');
-  const answer = assertOptionSelection(db, pq as { option_order: string; type: string }, input.answer);
+  const snapshot = loadSnapshot(db, pq.question_version_id);
+  const isBlank = blankSpec(snapshot).count > 0;
+  const answer = isBlank
+    ? assertBlankAnswer(snapshot, input.answer)
+    : assertOptionSelection(db, pq as { option_order: string; type: string }, input.answer);
   if (
     input.expectedDraftVersion !== undefined &&
     Number(input.expectedDraftVersion) !== Number(pq.draft_version)
   ) {
     throw conflict('这份草稿已在其他设备更新', {
-      draft: parseJson<number[]>(pq.draft as string, []),
+      draft: isBlank
+        ? parseJson<string[]>(pq.draft as string, [])
+        : parseJson<number[]>(pq.draft as string, []),
       draftVersion: pq.draft_version,
       draftUpdatedAt: pq.draft_updated_at,
     });
@@ -823,11 +1241,35 @@ function insertAttempt(
   );
 }
 
+function insertBlankAttempt(
+  db: DB,
+  session: Record<string, unknown>,
+  pq: Record<string, unknown>,
+  answer: string[],
+  result: 'correct' | 'wrong' | 'unanswered',
+): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO question_attempts
+      (session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '[]', '[]', ?)`,
+  ).run(
+    session.id,
+    pq.id,
+    pq.question_id,
+    pq.source_paper_id,
+    session.kind,
+    pq.question_version_id,
+    JSON.stringify(answer),
+    result,
+    nowIso(),
+  );
+}
+
 export function submitQuestion(
   db: DB,
   sessionId: number,
   sessionQuestionId: number,
-  answerInput: number[],
+  answerInput: number[] | string[],
 ) {
   return db.transaction(() => {
     const session = rawSession(db, sessionId);
@@ -840,12 +1282,19 @@ export function submitQuestion(
     if (pq.submitted_at) {
       return { alreadySubmitted: true, view: getSessionView(db, sessionId) };
     }
-    const snapshot = parseJson<QuestionSnapshot>(
-      (db.prepare('SELECT snapshot FROM question_versions WHERE id = ?').get(pq.question_version_id) as {
-        snapshot: string;
-      }).snapshot,
-      {} as QuestionSnapshot,
-    );
+    const snapshot = loadSnapshot(db, pq.question_version_id);
+    if (blankSpec(snapshot).count > 0) {
+      // 填空题：先落答案并挂起，等用户对照参考答案自评后再写 result / attempt
+      const answer = assertBlankAnswer(snapshot, answerInput);
+      tick(db, sessionId, pq.question_id as number);
+      db.prepare(
+        `UPDATE practice_session_questions SET answer = ?, submitted_at = ?, result = NULL, missed = '[]', extra = '[]'
+         WHERE id = ?`,
+      ).run(JSON.stringify(answer), nowIso(), pq.id);
+      logEvent(db, sessionId, 'submit_question', pq.question_id as number, { result: 'pending_self_grade' });
+      db.prepare('UPDATE practice_sessions SET last_question_id = ? WHERE id = ?').run(pq.question_id, sessionId);
+      return { alreadySubmitted: false, view: getSessionView(db, sessionId) };
+    }
     const answer = assertOptionSelection(db, pq as { option_order: string; type: string }, answerInput);
     if (answer.length === 0) throw badRequest('请先选择答案再提交本题');
     tick(db, sessionId, pq.question_id as number);
@@ -860,6 +1309,38 @@ export function submitQuestion(
     // 提交后开始累计解析阅读时间
     db.prepare('UPDATE practice_sessions SET last_question_id = ? WHERE id = ?').run(pq.question_id, sessionId);
     return { alreadySubmitted: false, view: getSessionView(db, sessionId) };
+  })();
+}
+
+export function selfGradeQuestion(
+  db: DB,
+  sessionId: number,
+  sessionQuestionId: number,
+  result: 'correct' | 'wrong',
+) {
+  if (result !== 'correct' && result !== 'wrong') throw badRequest('自评结果只能是 correct 或 wrong');
+  return db.transaction(() => {
+    const session = rawSession(db, sessionId);
+    const pq = db
+      .prepare('SELECT * FROM practice_session_questions WHERE id = ? AND session_id = ?')
+      .get(sessionQuestionId, sessionId) as Record<string, unknown> | undefined;
+    if (!pq) throw notFound('题目不在本次练习中');
+    const snapshot = loadSnapshot(db, pq.question_version_id);
+    if (blankSpec(snapshot).count === 0) throw badRequest('只有填空题需要自评');
+    if (!pq.submitted_at) throw badRequest('请先提交答案再自评');
+    if (pq.result !== null) {
+      return { alreadyGraded: true, view: getSessionView(db, sessionId) };
+    }
+    db.prepare('UPDATE practice_session_questions SET result = ?, missed = ?, extra = ? WHERE id = ?').run(
+      result,
+      '[]',
+      '[]',
+      pq.id,
+    );
+    insertBlankAttempt(db, session, pq, parseJson<string[]>(pq.answer as string, []), result);
+    finalizeScore(db, sessionId);
+    logEvent(db, sessionId, 'self_grade', pq.question_id as number, { result });
+    return { alreadyGraded: false, view: getSessionView(db, sessionId) };
   })();
 }
 
@@ -890,12 +1371,8 @@ function finalizeScore(db: DB, sessionId: number): void {
 function createMissingAttempts(db: DB, session: Record<string, unknown>, psqs: Record<string, unknown>[]) {
   for (const pq of psqs) {
     if (pq.submitted_at) continue;
-    const snapshot = parseJson<QuestionSnapshot>(
-      (db.prepare('SELECT snapshot FROM question_versions WHERE id = ?').get(pq.question_version_id) as {
-        snapshot: string;
-      }).snapshot,
-      {} as QuestionSnapshot,
-    );
+    const snapshot = loadSnapshot(db, pq.question_version_id);
+    const isBlank = blankSpec(snapshot).count > 0;
     const existing = db
       .prepare('SELECT id FROM question_attempts WHERE session_id = ? AND question_id = ?')
       .get(session.id, pq.question_id);
@@ -903,6 +1380,7 @@ function createMissingAttempts(db: DB, session: Record<string, unknown>, psqs: R
       db.prepare(
         "UPDATE practice_session_questions SET answer='[]', result='unanswered', missed='[]', extra='[]' WHERE id=?",
       ).run(pq.id);
+      const correct = isBlank ? [] : snapshot.options.filter((o) => o.isCorrect).map((o) => o.id);
       db.prepare(
         `INSERT OR IGNORE INTO question_attempts
           (session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
@@ -914,12 +1392,34 @@ function createMissingAttempts(db: DB, session: Record<string, unknown>, psqs: R
         pq.source_paper_id,
         session.kind,
         pq.question_version_id,
-        JSON.stringify(snapshot.options.filter((o) => o.isCorrect).map((o) => o.id)),
+        JSON.stringify(correct),
         '[]',
         nowIso(),
       );
     }
   }
+}
+
+/**
+ * 填空题提交后 result 先挂空，等用户对照参考答案自评。
+ * 交卷/完成时仍未自评的，默认按 wrong 收尾，避免练习卡在待自评。
+ */
+function finalizePendingBlankQuestions(
+  db: DB,
+  session: Record<string, unknown>,
+  psqs: Record<string, unknown>[],
+): number {
+  let count = 0;
+  for (const pq of psqs) {
+    if (!pq.submitted_at || pq.result !== null) continue;
+    const snapshot = loadSnapshot(db, pq.question_version_id);
+    if (blankSpec(snapshot).count === 0) continue;
+    db.prepare("UPDATE practice_session_questions SET result = 'wrong' WHERE id = ? AND result IS NULL").run(pq.id);
+    insertBlankAttempt(db, session, pq, parseJson<string[]>(pq.answer as string, []), 'wrong');
+    logEvent(db, Number(session.id), 'self_grade_default', pq.question_id as number, { result: 'wrong' });
+    count += 1;
+  }
+  return count;
 }
 
 export function submitPaper(db: DB, sessionId: number, confirmUnanswered: boolean) {
@@ -945,14 +1445,23 @@ export function submitPaper(db: DB, sessionId: number, confirmUnanswered: boolea
     const psqs = db
       .prepare('SELECT * FROM practice_session_questions WHERE session_id = ? ORDER BY position')
       .all(sessionId) as Record<string, unknown>[];
+    finalizePendingBlankQuestions(db, session, psqs);
     for (const pq of psqs) {
       if (pq.submitted_at) continue;
-      const snapshot = parseJson<QuestionSnapshot>(
-        (db.prepare('SELECT snapshot FROM question_versions WHERE id = ?').get(pq.question_version_id) as {
-          snapshot: string;
-        }).snapshot,
-        {} as QuestionSnapshot,
-      );
+      const snapshot = loadSnapshot(db, pq.question_version_id);
+      if (blankSpec(snapshot).count > 0) {
+        // 整卷提交时填空题没有自动判分：填了就按 wrong 记一次待复盘，没填记 unanswered
+        const draft = parseJson<string[]>(pq.draft as string, []);
+        const status = draft.length > 0 ? 'wrong' : 'unanswered';
+        db.prepare(
+          'UPDATE practice_session_questions SET answer = ?, submitted_at = ?, result = ?, missed = ?, extra = ? WHERE id = ?',
+        ).run(JSON.stringify(draft), nowIso(), status, '[]', '[]', pq.id);
+        const updated = db
+          .prepare('SELECT * FROM practice_session_questions WHERE id = ?')
+          .get(pq.id) as Record<string, unknown>;
+        insertBlankAttempt(db, session, updated, draft, status);
+        continue;
+      }
       const draft = parseJson<number[]>(pq.draft as string, []);
       const correct = snapshot.options.filter((o) => o.isCorrect).map((o) => o.id);
       const { status, missed, extra } = computeResult(pq.type as string, draft, correct);
@@ -989,6 +1498,7 @@ export function completeSession(db: DB, sessionId: number) {
     const psqs = db
       .prepare('SELECT * FROM practice_session_questions WHERE session_id = ? ORDER BY position')
       .all(sessionId) as Record<string, unknown>[];
+    finalizePendingBlankQuestions(db, session, psqs);
     createMissingAttempts(db, session, psqs);
     const at = nowIso();
     const changes = db

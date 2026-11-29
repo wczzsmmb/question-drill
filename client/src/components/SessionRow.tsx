@@ -23,13 +23,15 @@ export function SessionRow({
   const answered = session.correctCount + session.wrongCount;
   const timeLabel = running ? '进行中' : fmtShortDateTime(session.completedAt ?? session.startedAt);
 
+  /** 第二行统计：时间打头，多了从尾部截断 */
   const meta = [
-    showTitle ? session.title : KIND_LABELS[session.kind],
+    timeLabel,
     graded ? `${session.score ?? 0}/${session.maxScore ?? 0} 分` : null,
     !running && answered > 0 ? `正确率 ${percent(session.correctCount, answered)}` : null,
     `用时 ${fmtDuration(session.elapsedMs)}`,
     !running && session.wrongCount > 0 ? `错题 ${session.wrongCount}` : null,
   ].filter(Boolean) as string[];
+  const heading = showTitle ? session.title : KIND_LABELS[session.kind];
 
   const className = cn(
     'group flex w-full items-center gap-3 text-left transition-colors duration-150 hover:bg-muted/30',
@@ -39,19 +41,12 @@ export function SessionRow({
   const content = (
     <>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="text-title font-semibold tabular-nums text-foreground">{ordinal(session.sequenceNumber)}</span>
-          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
-          <span className="truncate text-label tabular-nums text-muted-foreground">{timeLabel}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0 text-title font-semibold tabular-nums text-foreground">{ordinal(session.sequenceNumber)}</span>
+          <span aria-hidden className="h-3.5 w-px shrink-0 bg-border" />
+          <span className="min-w-0 flex-1 truncate text-body font-medium leading-6 text-foreground">{heading}</span>
         </div>
-        <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-meta tabular-nums text-muted-foreground">
-          {meta.map((item, index) => (
-            <span key={index} className={cn('inline-flex items-center gap-2', index === 0 && showTitle && 'truncate')}>
-              {index > 0 ? <span aria-hidden className="text-border">|</span> : null}
-              {item}
-            </span>
-          ))}
-        </div>
+        <p className="mt-0.5 truncate text-meta tabular-nums text-muted-foreground">{meta.join('　|　')}</p>
       </div>
 
       <span className="flex shrink-0 items-center">
