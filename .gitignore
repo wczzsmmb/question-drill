@@ -35,3 +35,6 @@ backups/
 
 # 本地编译产物（源码见 tools/ocr.swift）
 tools/ocr
+
+# 第三方试验项目（qwerty-learner 裁剪版），不入库
+dati-learner/
