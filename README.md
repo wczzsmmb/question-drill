@@ -2,20 +2,6 @@
 
 个人使用的考研政治练习 Web 应用：整卷重复练习、错题练习、完整作答历史、解析标注编辑、考点背诵和本地备份。界面为白色阅读界面，手机优先；桌面端保持约 760px 的居中单列，两侧留白。
 
-![首页](docs/screenshots/home-desktop.png)
-
-| 手机首页 | 手机答题 |
-| --- | --- |
-| ![手机首页](docs/screenshots/home-mobile.png) | ![手机答题](docs/screenshots/practice-mobile.png) |
-
-| 复盘 | 解析与来源 |
-| --- | --- |
-| ![复盘](docs/screenshots/result-desktop.png) | ![解析](docs/screenshots/analysis.png) |
-
-| 答题卡（手机抽屉） | 背诵 |
-| --- | --- |
-| ![答题卡](docs/screenshots/answer-card-mobile.png) | ![背诵](docs/screenshots/study-front.png) |
-
 ## 题库数据状态
 
 当前数据库是 **3 个题目题集**（28 套卷、1779 道题；1214 单选 / 565 多选，其中 **62 道是填空题**）+ **3 个卡片题集**（英语单词 / 大小作文 / 思政必背）：
@@ -365,7 +351,6 @@ server/
     services/            判分/练习、错题、解析、标注、卡片、备份、来源
     test/                Vitest 功能测试
 e2e/flow.js              Playwright 主流程检查
-docs/screenshots/        文档截图
 data/                    运行时数据库、附件、备份、导入中间文件（gitignore）
 ```
 
@@ -399,14 +384,6 @@ E2E_BASE=http://localhost:8899 npm run e2e:xiao4  # 2026 题库校对/练习/复
 ```
 
 `e2e:xiao4` 实测：校对台 132 题、已校对筛选 11 题、题目页/解析页原图加载（1500×2123）、待核对 11 条、语义角色 6 类、整卷提交前无解析泄露、复盘页角色图例与辅助讲解可见、手机端无横向溢出。
-
-| 题库校对台 | 单题校对 |
-| --- | --- |
-| ![题库校对台](docs/screenshots/source-review.png) | ![单题校对](docs/screenshots/source-question.png) |
-
-| 待核对清单 | 六类角色标注 |
-| --- | --- |
-| ![待核对清单](docs/screenshots/review-queue.png) | ![六类角色](docs/screenshots/annotation-roles.png) |
 
 截图输出在 `e2e/artifacts/`。
 

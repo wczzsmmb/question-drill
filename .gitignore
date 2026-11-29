@@ -38,3 +38,10 @@ tools/ocr
 
 # 第三方试验项目（qwerty-learner 裁剪版），不入库
 dati-learner/
+
+# 只传代码：文档截图、原始卷面/题库中间产物、本地备忘都不入库
+docs/
+模拟卷提取/
+LOCAL_AGENT_GUIDE_*.md
+/shot-dati.mjs
+/shot[0-9].mjs
