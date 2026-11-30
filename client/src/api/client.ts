@@ -1,3 +1,5 @@
+import { invalidateCache } from './cache';
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -35,6 +37,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       error.error?.details,
     );
   }
+  // 写操作后所有缓存失效，避免展示旧数据
+  if (init.method && init.method !== 'GET') invalidateCache();
   return payload as T;
 }
 

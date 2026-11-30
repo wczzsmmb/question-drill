@@ -15,6 +15,7 @@ import {
   heartbeat,
   leaveQuestion,
   pauseSession,
+  previewRoamWeights,
   resumeSession,
   saveDraft,
   selfGradeQuestion,
@@ -22,6 +23,7 @@ import {
   setSelfAssessment,
   submitPaper,
   submitQuestion,
+  type RoamWeight,
 } from '../services/practiceService.js';
 import { listRecords, recentActivity } from '../services/recordService.js';
 import { listMistakes, getMistakeStats } from '../services/mistakeService.js';
@@ -35,6 +37,17 @@ function parse<T extends z.ZodTypeAny>(schema: T, data: unknown): z.infer<T> {
     throw badRequest(result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('；'));
   }
   return result.data;
+}
+
+/** URL 里传过来的加权规则（JSON 字符串）；格式不对就当没加，不让预览报错 */
+function parseWeights(raw?: string): RoamWeight[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as RoamWeight[]) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const createSchema = z.object({
@@ -109,7 +122,7 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
       .optional(),
   });
 
-  /** 漫游筛选条件命中多少题 */
+  /** 漫游筛选条件命中多少题（带 weights 时额外算出加权到底改变了多少） */
   app.get('/roam/preview', (req) => {
     const q = req.query as Record<string, string | undefined>;
     const list = (value?: string) =>
@@ -119,7 +132,7 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
             .map((item) => Number(item))
             .filter((item) => Number.isFinite(item))
         : undefined;
-    return countRoamPool(db(), {
+    const filter = {
       minWrong: num(q.minWrong),
       unseenOnly: bool(q.unseenOnly),
       selfLevels: q.selfLevels ? (q.selfLevels.split(',') as ('understand' | 'lucky' | 'dont_know')[]) : undefined,
@@ -137,7 +150,9 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
       cardTypes: q.cardTypes ? q.cardTypes.split(',') : undefined,
       cardCollectionIds: list(q.cardCollectionIds),
       maxQuestions: num(q.maxQuestions),
-    });
+      weights: parseWeights(q.weights),
+    };
+    return { ...countRoamPool(db(), filter), weights: previewRoamWeights(db(), filter) };
   });
 
   /** 漫游：把筛选条件命中的题随机抽成一条长卷，不限题量、随时交卷 */

@@ -692,6 +692,16 @@ function activeWeights(filter: RoamFilter): RoamWeight[] {
   return (filter.weights ?? []).filter((rule) => Number.isFinite(rule.factor) && rule.factor > 0 && rule.factor !== 1);
 }
 
+/** 每题权重 = 命中规则的倍数连乘；没命中任何规则就是 1 */
+function scoredRows(rows: RoamPoolRow[], weights: RoamWeight[], exclude?: Set<number>) {
+  return rows
+    .filter((row) => !exclude?.has(row.id))
+    .map((row) => ({
+      id: row.id,
+      weight: weights.reduce((weight, rule) => (roamWeightHit(row, rule) ? weight * rule.factor : weight), 1),
+    }));
+}
+
 /**
  * 从命中的题库里抽一组题：
  * - 没加权重：原来的口径（平衡作答按作答次数升序，否则纯随机）；
@@ -715,13 +725,67 @@ function pickRoamIds(
     const free = exclude?.size ? rows.filter((row) => !exclude.has(row.id)) : rows;
     return free.slice(0, Math.max(1, Math.round(count))).map((row) => row.id);
   }
-  const scored = roamPoolRows(db, poolSql, poolParams)
-    .filter((row) => !exclude?.has(row.id))
-    .map((row) => ({
-      id: row.id,
-      weight: weights.reduce((weight, rule) => (roamWeightHit(row, rule) ? weight * rule.factor : weight), 1),
-    }));
-  return sampleByWeight(scored, Math.max(1, Math.round(count)));
+  return sampleByWeight(
+    scoredRows(roamPoolRows(db, poolSql, poolParams), weights, exclude),
+    Math.max(1, Math.round(count)),
+  );
+}
+
+/** 一条加权规则的实际效果：命中多少题，每组能出几道（对比不加权时的期望） */
+export interface RoamWeightStat {
+  /** 规则命中的题数 */
+  hit: number;
+  /** 按现在的倍数，一组里预计出几道这类题 */
+  expected: number;
+  /** 不加权时一组里预计出几道（用来对比「到底有没有变」） */
+  baseline: number;
+}
+
+export interface RoamWeightPreview {
+  pool: number;
+  /** 这一组实际会抽多少题（池子不够时就是池子大小） */
+  draw: number;
+  groupSize: number;
+  rules: RoamWeightStat[];
+  /** 命中任意一条规则的题：题数与每组期望 */
+  boosted: { hit: number; expected: number; baseline: number };
+}
+
+/**
+ * 加权到底改变了多少出题概率——把物理解释算给前端看。
+ *
+ * 加权是「相对」的：如果一条规则命中了大半个题库（比如未练过），
+ * 或者一道题都没命中（比如题库里根本没有自评「不会」的题），
+ * 倍数再大也看不出区别。这里直接把命中数与每组期望算出去，前端好提示。
+ */
+export function previewRoamWeights(db: DB, filter: RoamFilter = {}): RoamWeightPreview {
+  const { sql, params } = roamCondition(filter);
+  const rows = roamPoolRows(db, sql, params);
+  const weights = activeWeights(filter);
+  const scored = scoredRows(rows, weights);
+  const groupSize = Math.max(1, Math.round(filter.maxQuestions ?? 33));
+  const k = Math.min(groupSize, scored.length);
+  const totalWeight = scored.reduce((sum, row) => sum + row.weight, 0);
+
+  const stat = (hitIds: Set<number>): RoamWeightStat => {
+    const hit = hitIds.size;
+    // 期望 = 抽 k 张时，这 k 张里落在这批题上的张数（按权重占比算）；
+    // 不放回抽样下再多也只能把这批题抽完，所以封顶在命中题数
+    const weightSum = scored.reduce((sum, row) => (hitIds.has(row.id) ? sum + row.weight : sum), 0);
+    const weighted = totalWeight > 0 ? (k * weightSum) / totalWeight : 0;
+    return {
+      hit,
+      expected: Math.min(weighted, hit),
+      baseline: scored.length > 0 ? (k * hit) / scored.length : 0,
+    };
+  };
+
+  const rules = weights.map((rule) =>
+    stat(new Set(rows.filter((row) => roamWeightHit(row, rule)).map((row) => row.id))),
+  );
+  const boostedIds = new Set(scored.filter((row) => row.weight > 1).map((row) => row.id));
+
+  return { pool: scored.length, draw: k, groupSize, rules, boosted: stat(boostedIds) };
 }
 
 export function createRoamSession(db: DB, input: RoamSessionInput) {

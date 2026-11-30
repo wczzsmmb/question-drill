@@ -10,7 +10,7 @@ import { ErrorState } from '../components/ui/states';
 import type { HomeData, PaperSummary, SessionKind } from '../types';
 
 export default function HomePage() {
-  const { data, error, reload } = useAsync<HomeData>(() => api.get('/home'));
+  const { data, error, reload } = useAsync<HomeData>(() => api.get('/home'), [], { key: '/home' });
   const [setup, setSetup] = useState<{ paper: PaperSummary; kind: SessionKind } | null>(null);
 
   const allPapers = data?.papers ?? [];

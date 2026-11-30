@@ -165,7 +165,7 @@ export default function CardsPage() {
       api.get<KnowledgePoint[]>('/knowledge-points'),
     ]);
     return { collections, papers, kps };
-  });
+  }, [], { key: '/meta' });
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(searchInput), 300);

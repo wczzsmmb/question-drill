@@ -66,7 +66,22 @@ interface WeightRule {
   factor: number;
 }
 
-const WEIGHT_FACTORS = [2, 3, 5, 10];
+const WEIGHT_FACTORS = [2, 3, 5, 10, 20, 50];
+
+/** 服务端算回来的加权效果：命中多少题、一组里预计出几道 */
+interface RoamWeightStat {
+  hit: number;
+  expected: number;
+  baseline: number;
+}
+
+interface RoamWeightPreview {
+  pool: number;
+  draw: number;
+  groupSize: number;
+  rules: RoamWeightStat[];
+  boosted: RoamWeightStat;
+}
 
 /** 「加一条加权规则」里的固定选项（需要选具体范围的题集/套卷进选择器） */
 const WEIGHT_RULE_OPTIONS: { key: string; label: string; scope: WeightScope }[] = [
@@ -355,9 +370,9 @@ export default function RoamPage() {
   const [chipCond, setChipCond] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const collections = useAsync<CollectionSummary[]>(() => api.get('/collections'));
-  const papers = useAsync<PaperSummary[]>(() => api.get('/papers'));
-  const recent = useAsync<{ items: SessionSummary[] }>(() => api.get('/records?kind=custom&pageSize=8'));
+  const collections = useAsync<CollectionSummary[]>(() => api.get('/collections'), [], { key: '/collections' });
+  const papers = useAsync<PaperSummary[]>(() => api.get('/papers'), [], { key: '/papers' });
+  const recent = useAsync<{ items: SessionSummary[] }>(() => api.get('/records?kind=custom&pageSize=8'), [], { key: '/records-custom' });
 
   const conds = config.conds ?? [];
   const patch = (next: Partial<RoamConfig>) => setConfig((prev) => ({ ...prev, ...next }));
@@ -416,10 +431,17 @@ export default function RoamPage() {
     paperIds: filter.paperIds?.join(','),
     questionTypes: filter.questionTypes?.join(','),
     favorite: filter.favorite,
+    // 加权规则是嵌套对象，只能整串传；不传就拿不到「加权到底改了多少」的预算
+    weights: filter.weights ? JSON.stringify(filter.weights) : undefined,
   });
-  const preview = useAsync<{ total: number; cards: number }>(() => api.get(`/roam/preview${query}`), [query]);
+  const preview = useAsync<{ total: number; cards: number; weights?: RoamWeightPreview }>(
+    () => api.get(`/roam/preview${query}`),
+    [query],
+    { key: `/roam/preview${query}` },
+  );
   const total = preview.data?.total ?? 0;
   const cardTotal = preview.data?.cards ?? 0;
+  const weightPreview = preview.data?.weights;
 
   const allCollections = collections.data ?? [];
   const allPapers = papers.data ?? [];
@@ -984,11 +1006,28 @@ export default function RoamPage() {
             <div className="space-y-2 pb-2">
               <p className="text-meta leading-4 text-muted-foreground">
                 命中的题按倍数放大被抽中的概率，多条规则同时命中会连乘。只改抽题概率，不改题目范围。
+                加权是相对的：覆盖了大半个题库的条件、或题库里根本没有的题，倍数再大也看不出区别，下面的「每组约几道」就是真实效果。
               </p>
+              {weightPreview ? (
+                <div className="rounded-xl bg-muted/60 px-3 py-2 text-meta leading-5 text-muted-foreground">
+                  本组 {weightPreview.draw} 题，其中加权命中的约{' '}
+                  <span className="font-semibold text-foreground">{weightPreview.boosted.expected.toFixed(1)}</span> 道
+                  （不加权时约 {weightPreview.boosted.baseline.toFixed(1)} 道）
+                  {weightPreview.draw >= weightPreview.pool ? (
+                    <span className="mt-1 block text-foreground">
+                      筛选后只剩 {weightPreview.pool} 题，一组就能抽完，加权不会改变结果
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
               {cond.rules.length === 0 ? (
                 <p className="py-3 text-center text-meta text-muted-foreground">还没有规则 · 等概率抽取</p>
               ) : null}
-              {cond.rules.map((rule) => (
+              {cond.rules.map((rule, index) => {
+                const stat = weightPreview?.rules[index];
+                const dead = stat ? stat.hit === 0 : false;
+                const saturated = stat && weightPreview ? stat.hit >= weightPreview.pool : false;
+                return (
                 <div key={rule.id} className="rounded-xl border border-border px-3 py-2.5">
                   <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
@@ -996,6 +1035,16 @@ export default function RoamPage() {
                       <p className="mt-0.5 truncate text-meta text-muted-foreground">
                         {weightScopeLabel(rule.scope, allCollections, allPapers)}
                       </p>
+                      {stat ? (
+                        <p className={cn('mt-1 text-meta tabular-nums', dead || saturated ? 'text-foreground' : 'text-muted-foreground')}>
+                          命中 {stat.hit} 题 · 每组约 {stat.expected.toFixed(1)} 道
+                          {stat.baseline > 0 ? `（不加权 ${stat.baseline.toFixed(1)} 道）` : ''}
+                        </p>
+                      ) : null}
+                      {dead ? <p className="mt-1 text-meta text-foreground">题库里没有这类题，这条规则不会生效</p> : null}
+                      {saturated ? (
+                        <p className="mt-1 text-meta text-foreground">这类题已经覆盖全部题库，加权不会改变结果</p>
+                      ) : null}
                     </div>
                     {rule.scope.kind === 'collection' || rule.scope.kind === 'paper' ? (
                       <button
@@ -1018,7 +1067,7 @@ export default function RoamPage() {
                       <X className="size-3.5" strokeWidth={2.2} />
                     </button>
                   </div>
-                  <div className="mt-2 flex gap-1.5">
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {WEIGHT_FACTORS.map((factor) => (
                       <Chip
                         key={factor}
@@ -1030,7 +1079,8 @@ export default function RoamPage() {
                     ))}
                   </div>
                 </div>
-              ))}
+                );
+              })}
               <Button variant="secondary" onClick={() => setRuleAdding(cond.id)} className="w-full gap-1 font-semibold">
                 <Plus className="size-4" strokeWidth={2.2} />
                 加一条规则

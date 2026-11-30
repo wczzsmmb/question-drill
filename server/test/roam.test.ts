@@ -219,6 +219,46 @@ describe('漫游', () => {
     expect(plainSingle).toBeLessThan(30);
   });
 
+  it('预览会算每一条加权规则命中多少题、每组预计出几道', async () => {
+    // 不带权重：只有池子大小
+    const plain = await api(ctx, 'GET', '/api/roam/preview');
+    expect(plain.body.weights.pool).toBe(plain.body.total);
+    expect(plain.body.weights.rules).toEqual([]);
+
+    const weighted = await api(
+      ctx,
+      'GET',
+      `/api/roam/preview?weights=${encodeURIComponent(JSON.stringify([{ kind: 'type', factor: 50, type: 'single' }]))}`,
+    );
+    expect(weighted.status).toBe(200);
+    // 加权不改题库范围，只改概率
+    expect(weighted.body.total).toBe(plain.body.total);
+    const singles = (
+      ctx.holder.db.prepare("SELECT COUNT(*) AS n FROM questions WHERE type = 'single' AND blank_count = 0").get() as {
+        n: number;
+      }
+    ).n;
+    const rule = weighted.body.weights.rules[0] as { hit: number; expected: number; baseline: number };
+    expect(rule.hit).toBe(singles);
+    expect(rule.baseline).toBeCloseTo((33 * singles) / plain.body.total, 5);
+    // 倍数 50 后卡在「一组只有 33 题」的上限，所以只能比不加权时明显高，不会超过 33
+    expect(rule.expected).toBeGreaterThan(rule.baseline * 1.5);
+    expect(rule.expected).toBeLessThanOrEqual(33);
+  });
+
+  it('加权规则一道题都没命中时，预览会明确指出它不生效', async () => {
+    // 题库里没有收藏过的题，收藏加权必是 0 命中
+    const result = await api(
+      ctx,
+      'GET',
+      `/api/roam/preview?weights=${encodeURIComponent(JSON.stringify([{ kind: 'favorite', factor: 50 }]))}`,
+    );
+    expect(result.status).toBe(200);
+    const rule = result.body.weights.rules[0] as { hit: number; expected: number };
+    expect(rule.hit).toBe(0);
+    expect(rule.expected).toBe(0);
+  });
+
   it('倍数 1 或空规则等于没加，不影响抽样', async () => {
     const created = await startRoam({ filter: { weights: [{ kind: 'type', type: 'single', factor: 1 }] } });
     const roam = await api(ctx, 'GET', `/api/practice-sessions/${created.id}`);

@@ -4,7 +4,7 @@ import { ChevronLeft } from 'lucide-react';
 import { api } from '../api/client';
 import { useAsync } from '../api/hooks';
 import { PageShell } from '../components/Layout';
-import { Button, ConfirmDialog, ErrorState, Input, LoadingState, Select, Textarea } from '../components/ui';
+import { Button, ConfirmDialog, ErrorState, Input, LoadingState, OverlayScroll, Select, Textarea } from '../components/ui';
 import { useToast } from '../context/ToastContext';
 import { cn } from '../lib/cn';
 import { clozeFront } from '../lib/cards';
@@ -648,7 +648,7 @@ export default function CardEditorPage() {
           </div>
           {searching ? <p className="mt-1 text-meta text-muted-foreground">搜索中…</p> : null}
           {searchResults.filter((row) => !related.some((r) => r.id === row.id)).length > 0 ? (
-            <div className="mt-2 max-h-44 overflow-y-auto scroll-thin border-y border-border">
+            <OverlayScroll className="mt-2 max-h-44 border-y border-border" innerClassName="pr-0.5">
               {searchResults
                 .filter((row) => !related.some((r) => r.id === row.id))
                 .map((row) => (
@@ -666,7 +666,7 @@ export default function CardEditorPage() {
                     <IconPlus size={13} className="shrink-0 text-muted-foreground" />
                   </button>
                 ))}
-            </div>
+            </OverlayScroll>
           ) : null}
         </div>
 

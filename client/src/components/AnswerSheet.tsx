@@ -129,7 +129,7 @@ export function AnswerSheet({
                     'flex aspect-square w-full items-center justify-center rounded-lg border text-title font-medium tabular-nums transition-[transform,background-color,border-color] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 focus-visible:ring-offset-2',
                     isCurrent
                       ? 'border-foreground bg-foreground font-semibold text-background'
-                      : 'border-dashed border-border bg-card text-muted-foreground',
+                      : 'border-border bg-card text-muted-foreground',
                   )}
                 >
                   {position}

@@ -94,7 +94,7 @@ export function SettingsContent({ compact = false }: { compact?: boolean }) {
     settings.headerDoneText,
   ]);
 
-  const health = useAsync<{ ok: boolean; database: string; tables: { n: number }; integrity: string[] }>(() => api.get('/health'));
+  const health = useAsync<{ ok: boolean; database: string; tables: { n: number }; integrity: string[] }>(() => api.get('/health'), [], { key: '/health' });
 
   async function loadBackups() {
     setBackupLoading(true);

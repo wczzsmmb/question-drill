@@ -12,12 +12,15 @@ export function OverlayScroll({
   fadeMs = 900,
   scrollRef,
   onScroll,
+  fadeFrom = 'card',
 }: {
   className?: string;
   innerClassName?: string;
   children: ReactNode;
   fadeMs?: number;
   scrollRef?: RefObject<HTMLDivElement | null>;
+  /** 上下渐隐颜色，要和容器底色一致：卡片内用 card，页面级用 background */
+  fadeFrom?: 'card' | 'background' | 'muted';
   /** 外部想知道“刚刚滚过”，用来避免把惯性滚动后的点击误判成点击本身 */
   onScroll?: () => void;
 }) {
@@ -30,12 +33,14 @@ export function OverlayScroll({
   });
 
   const [atTop, setAtTop] = useState(true);
+  const [atBottom, setAtBottom] = useState(true);
 
   const measure = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     const { scrollHeight, clientHeight, scrollTop } = el;
     setAtTop(scrollTop <= 2);
+    setAtBottom(scrollTop + clientHeight >= scrollHeight - 2);
     if (scrollHeight <= clientHeight + 1) {
       setBar((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       return;
@@ -66,8 +71,14 @@ export function OverlayScroll({
     };
   }, [measure]);
 
+  const fade = {
+    card: 'from-card',
+    background: 'from-background',
+    muted: 'from-muted',
+  }[fadeFrom];
+
   return (
-    <div className={cn('relative flex min-h-0 overflow-hidden', className)}>
+    <div className={cn('relative flex min-h-0 overflow-hidden pr-1.5', className)}>
       <div
         ref={(node) => {
           ref.current = node;
@@ -89,14 +100,23 @@ export function OverlayScroll({
       <div
         aria-hidden
         className={cn(
-          'pointer-events-none absolute inset-x-0 top-0 h-5 bg-gradient-to-b from-card to-transparent transition-opacity duration-200',
+          'pointer-events-none absolute inset-x-0 top-0 h-6 bg-gradient-to-b to-transparent transition-opacity duration-200',
+          fade,
           atTop ? 'opacity-0' : 'opacity-100',
         )}
       />
       <div
         aria-hidden
         className={cn(
-          'pointer-events-none absolute right-1 top-1 w-[3px] rounded-full bg-foreground/25 transition-opacity duration-300',
+          'pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t to-transparent transition-opacity duration-200',
+          fade,
+          atBottom ? 'opacity-0' : 'opacity-100',
+        )}
+      />
+      <div
+        aria-hidden
+        className={cn(
+          'pointer-events-none absolute right-0.5 top-1 w-[3px] rounded-full bg-foreground/25 transition-opacity duration-300',
           bar.visible ? 'opacity-100' : 'opacity-0',
         )}
         style={{ height: bar.height, transform: `translateY(${bar.top}px)` }}

@@ -17,6 +17,7 @@ import { AnswerCard } from '../components/AnswerCard';
 import { CardFace, CardRatingButtons } from '../components/CardFace';
 import { FontSizeControl } from '../components/Layout';
 import { QuestionAnalysis } from '../components/QuestionAnalysis';
+import { richText } from '../components/RichText';
 import { OverlayScroll } from '../components/ui/overlay-scroll';
 import { SelfAssessment } from '../components/SelfAssessment';
 import { Button } from '../components/ui/button';
@@ -94,7 +95,6 @@ export default function PracticePage() {
   const [, setStatuses] = useState<Record<number, DraftStatus>>({});
   const [conflicts, setConflicts] = useState<Record<number, DraftConflict>>({});
   const [timer, setTimer] = useState<LocalTimer | null>(null);
-  const [clock, setClock] = useState(Date.now());
   const [cardOpen, setCardOpen] = useState(false);
   const [confirm, setConfirm] = useState<{ kind: ConfirmKind; unanswered: number } | null>(null);
   const [roamFinish, setRoamFinish] = useState(false);
@@ -149,7 +149,6 @@ export default function PracticePage() {
     const next = { elapsedMs: state.elapsedMs, running: state.running, syncedAt: Date.now() };
     timerRef.current = next;
     setTimer(next);
-    setClock(Date.now());
   }, []);
 
   const applyView = useCallback(
@@ -302,12 +301,6 @@ export default function PracticePage() {
     },
     [saveDraftNow, setQuestionStatus],
   );
-
-  useEffect(() => {
-    if (!timer?.running) return;
-    const interval = window.setInterval(() => setClock(Date.now()), 500);
-    return () => window.clearInterval(interval);
-  }, [timer?.running]);
 
   // 换到另一道（含卡片）时收起答案：在 setIdx 里同步清掉，effect 只做兜底，
   // 否则新的一张会先用上一张的「已翻面」状态渲染一帧，看起来闪一下
@@ -1050,7 +1043,6 @@ export default function PracticePage() {
     }
   }, [favoriteBusy, setData, show]);
 
-  const elapsed = timer ? timer.elapsedMs + (timer.running ? Math.max(0, clock - timer.syncedAt) : 0) : 0;
   const paused = initialized && data?.session.status === 'in_progress' && timer !== null && !timer.running;
   /**
    * 顶部栏：题目、知识点卡两个页面共用同一份（计时 / 暂停 / 收藏 / 更多设置）。
@@ -1065,24 +1057,24 @@ export default function PracticePage() {
             <Modal
               open={roamFinish}
               onClose={() => setRoamFinish(false)}
-              title="要开始下一轮吗？"
+              title="本轮已完成"
               footer={
                 <div className="flex w-full gap-2">
                   <Button variant="secondary" onClick={() => setRoamFinish(false)} className="h-11 flex-1">
-                    先不用
+                    结束本轮
                   </Button>
                   <Button onClick={() => void continueRoam()} loading={busy === 'append'} className="h-11 flex-[1.4] font-semibold">
-                    是，开始下一轮
+                    继续下一轮
                   </Button>
                 </div>
               }
             >
               <div className="space-y-2 pb-1">
                 <p className="text-label text-foreground">
-                  这一组共 {total} 道，已答 {total - unansweredCount} 道。
+                  共 {total} 题，已答 {total - unansweredCount} 题。
                 </p>
                 <p className="text-meta leading-5 text-muted-foreground">
-                  要按同样的条件再抽 33 题接着刷吗？点「是」才开始加载下一轮的题，不会提前拉。
+                  继续将按相同条件再抽取 33 题。
                 </p>
                 <Button
                   onClick={() => {
@@ -1165,7 +1157,6 @@ export default function PracticePage() {
   }) => {
     const { favorite, favoriteBusy, favoriteLabel, onToggleFavorite } = opts;
     const session = data!.session;
-    const timerDisplay = fmtDuration(elapsed);
     return (
       <div className="shrink-0 px-3.5 pb-3 pt-3.5">
         <header className="app-card flex items-center gap-1 px-2 py-2">
@@ -1187,7 +1178,7 @@ export default function PracticePage() {
               title="已用时间"
               className="shrink-0 whitespace-nowrap text-body font-medium tabular-nums tracking-tight text-foreground"
             >
-              {timerDisplay}
+              <ElapsedTimer timer={timer} />
             </span>
             {session.status === 'in_progress' ? (
               <Button
@@ -1606,14 +1597,7 @@ export default function PracticePage() {
                       <div className="text-label font-medium text-foreground">我的知识点</div>
                       <div className="mt-2 space-y-2">
                         {relatedCards.map((card) => (
-                          <div key={card.id} className="rounded-lg border border-border bg-muted/30 px-3 py-2">
-                            <div className="text-label font-medium text-foreground">{card.title || card.front}</div>
-                            <p className="reading-sm mt-1 whitespace-pre-wrap text-muted-foreground">
-                              {card.type === 'cloze'
-                                ? card.clozeText.replace(/\{\{([^}]+)\}\}/g, '$1')
-                                : card.back}
-                            </p>
-                          </div>
+                          <RelatedCard key={card.id} card={card} />
                         ))}
                       </div>
                     </div>
@@ -1807,6 +1791,74 @@ export default function PracticePage() {
       </div>
     </div>
   );
+}
+
+/**
+ * 题目下方的「我的知识点」：比 CardFace 轻，直接摊开内容。
+ * compare 卡的分条按选项样式排（label + 内容），trap 卡露出判断与解释，
+ * 不再只显示 title + back 导致内容看起来是空的；所有文本都走 richText，**加粗** 才会生效。
+ */
+function RelatedCard({ card }: { card: Card }) {
+  const title = card.title || card.front;
+  const cloze = card.clozeText.replace(/\{\{([^}]+)\}\}/g, '$1');
+  const hasCompare = card.compare.length > 0;
+  const trap = card.trap;
+  return (
+    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2">
+      {title ? <div className="text-label font-medium text-foreground">{richText(title)}</div> : null}
+
+      {hasCompare ? (
+        <div className="mt-1.5 space-y-1.5">
+          {card.compare.map((item, index) => (
+            <div key={index} className="flex gap-2 text-meta leading-5">
+              <span className="shrink-0 font-medium text-foreground">{richText(item.label)}</span>
+              <span className="min-w-0 flex-1 text-muted-foreground">{richText(item.content)}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {trap ? (
+        <div className="mt-1.5 space-y-1 text-meta leading-5 text-muted-foreground">
+          <p>{richText(trap.statement)}</p>
+          <p>
+            <span className={cn('font-medium', trap.verdict === '正确' ? 'text-success' : 'text-destructive')}>
+              {trap.verdict}
+            </span>
+            {trap.explanation ? <span className="ml-1">{richText(trap.explanation)}</span> : null}
+          </p>
+          {trap.correction ? <p className="text-foreground">{richText(trap.correction)}</p> : null}
+        </div>
+      ) : null}
+
+      {!hasCompare && !trap ? (
+        <p className="reading-sm mt-1 whitespace-pre-wrap text-muted-foreground">
+          {richText(card.type === 'cloze' ? cloze : card.back)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 计时数字单独成组件：只有它自己每 500ms 重渲染，
+ * 不会带着题干/选项/解析整页重算（KaTeX 也在这棵子树里）。
+ */
+function ElapsedTimer({ timer }: { timer: LocalTimer | null }) {
+  const [clock, setClock] = useState(Date.now());
+
+  useEffect(() => {
+    setClock(Date.now());
+  }, [timer?.syncedAt, timer?.running]);
+
+  useEffect(() => {
+    if (!timer?.running) return;
+    const interval = window.setInterval(() => setClock(Date.now()), 500);
+    return () => window.clearInterval(interval);
+  }, [timer?.running]);
+
+  const elapsed = timer ? timer.elapsedMs + (timer.running ? Math.max(0, clock - timer.syncedAt) : 0) : 0;
+  return <>{fmtDuration(elapsed)}</>;
 }
 
 function RevealStat({

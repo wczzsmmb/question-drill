@@ -39,6 +39,7 @@ export default function ResultPage() {
   const [selfGradeBusy, setSelfGradeBusy] = useState(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [historyQuestion, setHistoryQuestion] = useState<number | null>(null);
+  const [cardShowAnswer, setCardShowAnswer] = useState(true);
 
   useEffect(() => {
     if (data && data.session.status === 'in_progress') navigate(`/practice/${sessionId}`, { replace: true });
@@ -69,7 +70,17 @@ export default function ResultPage() {
             if (!prev) return page;
             const merged = new Map(prev.questions.map((question) => [question.id, question]));
             page.questions.forEach((question) => merged.set(question.id, question));
-            return { ...page, questions: [...merged.values()].sort((a, b) => a.position - b.position) };
+            // 卡片和题号索引同样要合并：后一页只带自己那一窗的卡，直接覆盖会让前面翻到的卡消失
+            const mergedCards = new Map((prev.cards ?? []).map((card) => [card.position, card]));
+            (page.cards ?? []).forEach((card) => mergedCards.set(card.position, card));
+            const mergedIndex = new Map((prev.index ?? []).map((item) => [item.position, item]));
+            (page.index ?? []).forEach((item) => mergedIndex.set(item.position, item));
+            return {
+              ...page,
+              questions: [...merged.values()].sort((a, b) => a.position - b.position),
+              cards: [...mergedCards.values()].sort((a, b) => a.position - b.position),
+              index: [...mergedIndex.values()].sort((a, b) => a.position - b.position),
+            };
           });
         } catch (err) {
           show((err as Error).message, 'error');
@@ -210,8 +221,15 @@ export default function ResultPage() {
 
   const session = data.session;
 
-  // 复盘翻到知识点卡：只读展示，不判分
+  // 复盘翻到知识点卡：页头 / 评分 / 答题卡 / 底栏都与题目页完全一致，只把中间内容块换成卡面
   if (currentCard) {
+    const cardGraded = session.isGraded && session.status === 'completed';
+    const cardCounts = answerCounts(questions, questions.some((question) => question.reveal));
+    const cardAnswered = session.correctCount + session.wrongCount;
+    const cardAccuracy = cardAnswered > 0 ? percent(session.correctCount, cardAnswered) : '—';
+    const cardSheetQuestions = buildSheetQuestions(questions, data.index);
+    const cardLast = currentCard.position >= total;
+    const cardFirst = currentCard.position <= 1;
     return (
       <PageShell>
         <header className="app-card mb-2.5 flex items-center gap-2">
@@ -225,41 +243,91 @@ export default function ResultPage() {
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-title font-semibold tracking-tight text-foreground">{session.title}</h1>
             <p className="truncate text-meta tabular-nums text-muted-foreground">
-              {ordinal(session.sequenceNumber)} · 第 {currentCard.position}/{total} 道 · 知识点卡
+              {ordinal(session.sequenceNumber)} · {session.total} 题 · {fmtDateTime(session.completedAt ?? session.startedAt)}
             </p>
           </div>
+          <span className="shrink-0 text-label font-semibold tabular-nums text-foreground">
+            {cardGraded ? `${session.score ?? 0}/${session.maxScore ?? 0}` : fmtDuration(session.elapsedMs)}
+          </span>
         </header>
 
-        <div className="flex h-[calc(100dvh-190px)] min-h-[320px] flex-col sm:h-[calc(100dvh-260px)]">
-          <CardFace
-            className="mt-3"
-            card={currentCard}
-            revealed
-            flippable={false}
-            footer={
-              <span className="truncate text-meta text-muted-foreground">
-                {currentCard.kpNames.length > 0 ? currentCard.kpNames.join('、') : '知识点卡 · 不判分'}
+        <div className="space-y-2.5">
+          <section className="app-card">
+            <ScoreGauge
+              value={cardGraded ? session.score ?? 0 : cardCounts.correct}
+              max={cardGraded ? Math.max(session.maxScore ?? 0, 1) : total}
+              caption={cardGraded ? `已答 ${cardAnswered} / ${session.total} 题` : `共 ${total} 题`}
+              className="mt-1"
+            />
+            <div className="mt-2.5 grid grid-cols-4 gap-2">
+              <StatPill label="答对" value={session.correctCount} tone="success" />
+              <StatPill label="答错" value={session.wrongCount} tone="destructive" />
+              <StatPill label="正确率" value={cardAccuracy} />
+              <StatPill label="时长" value={fmtDuration(session.elapsedMs)} />
+            </div>
+          </section>
+
+          <section className="app-card">
+            <h2 className="mb-2 text-label font-semibold text-foreground">答题卡</h2>
+            <AnswerSheet
+              questions={cardSheetQuestions}
+              cards={sheetCards(data.index)}
+              currentPosition={currentCard.position}
+              currentId={0}
+              reveal={questions.some((question) => question.reveal)}
+              onJump={jumpTo}
+            />
+            <AnswerSheetLegend reveal={questions.some((question) => question.reveal)} />
+          </section>
+
+          <section className="app-card" ref={questionRef}>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta tabular-nums text-muted-foreground">
+              <span className="text-label font-semibold text-foreground">第 {currentCard.position} 题</span>
+              <span className="text-border">｜</span>
+              <span>
+                {currentCard.type === 'cloze' ? '填空卡' : currentCard.type === 'qa' ? '问答卡' : '知识点卡'} · 不判分
               </span>
-            }
-          />
+            </div>
+            <CardFace
+              card={currentCard}
+              revealed={cardShowAnswer}
+              flippable
+              onToggle={() => setCardShowAnswer((value) => !value)}
+              className="mt-2.5 h-[56vh] min-h-[320px]"
+              footer={
+                <span className="truncate text-meta text-muted-foreground">
+                  {currentCard.kpNames.length > 0 ? currentCard.kpNames.join('、') : '点卡片翻面'}
+                </span>
+              }
+            />
+          </section>
+
+          <div className="h-20 sm:h-24" aria-hidden />
         </div>
 
-        <div className="mt-2.5 flex gap-2">
-          <Button
-            variant="secondary"
-            disabled={currentCard.position <= 1}
-            onClick={() => jumpTo(currentCard.position - 1)}
-            className="h-11 flex-1"
-          >
-            上一道
-          </Button>
-          <Button
-            disabled={currentCard.position >= total}
-            onClick={() => jumpTo(currentCard.position + 1)}
-            className="h-11 flex-[1.6] font-semibold"
-          >
-            下一道
-          </Button>
+        <div className="fixed bottom-0 left-0 right-[var(--removed-body-scroll-bar-size,0px)] z-30 mx-auto w-full max-w-phone bg-background px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-0 sm:pb-3">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent"
+          />
+          <div className="app-card flex items-stretch gap-2 p-2">
+            <button
+              type="button"
+              disabled={cardFirst}
+              onClick={() => jumpTo(currentCard.position - 1)}
+              className="flex h-11 flex-1 items-center justify-center rounded-lg border border-border text-label font-medium text-foreground transition-[transform,color,background-color] duration-150 hover:bg-muted/60 active:scale-[0.98] disabled:cursor-default disabled:text-muted-foreground/40"
+            >
+              上一题
+            </button>
+            <button
+              type="button"
+              disabled={cardLast}
+              onClick={() => jumpTo(currentCard.position + 1)}
+              className="flex h-11 flex-[1.6] items-center justify-center rounded-lg bg-foreground text-body font-semibold text-background transition-[transform,opacity] duration-150 hover:opacity-90 active:scale-[0.98] disabled:cursor-default disabled:opacity-40"
+            >
+              {cardLast ? '已到最后一题' : '下一题'}
+            </button>
+          </div>
         </div>
       </PageShell>
     );
@@ -315,13 +383,7 @@ export default function ResultPage() {
           <ScoreGauge
             value={graded ? session.score ?? 0 : counts.correct}
             max={graded ? Math.max(session.maxScore ?? 0, 1) : total}
-            caption={
-              graded
-                ? session.scope === 'roam'
-                  ? `已答 ${answeredTotal} / ${session.total} 题 · 满分 ${session.maxScore ?? 0} 分`
-                  : `满分 ${session.maxScore ?? 0} 分`
-                : `共 ${total} 题`
-            }
+            caption={graded ? `已答 ${answeredTotal} / ${session.total} 题` : `共 ${total} 题`}
             className="mt-1"
           />
 

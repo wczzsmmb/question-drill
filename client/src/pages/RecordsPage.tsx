@@ -31,7 +31,7 @@ export default function RecordsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [nonce, setNonce] = useState(0);
-  const papers = useAsync<PaperSummary[]>(() => api.get('/papers'));
+  const papers = useAsync<PaperSummary[]>(() => api.get('/papers'), [], { key: '/papers' });
 
   useEffect(() => {
     let alive = true;
