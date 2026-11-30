@@ -39,10 +39,9 @@ export default function LoginPage() {
       <div className="w-full max-w-[400px] rounded-2xl border border-border bg-card px-6 py-9 shadow-[0_1px_2px_rgb(20_20_25/0.04),0_24px_50px_-32px_rgb(20_20_25/0.35)] sm:px-8 sm:py-10">
         <div className="flex flex-col items-center text-center">
           <img src="/logo.svg" alt="" className="size-14" />
-          <h1 className="mt-2.5 font-serif text-[22px] font-semibold leading-tight tracking-tight text-foreground">
+          <h1 className="mt-3 font-serif text-[22px] font-semibold leading-tight tracking-tight text-foreground">
             刷题 <span className="mx-0.5 font-normal text-muted-foreground/60">·</span> Question Drill
           </h1>
-          <p className="mt-2 text-meta leading-5 text-muted-foreground">登录后继续你的刷题与背诵</p>
         </div>
 
         <form onSubmit={submit} className="mt-7 space-y-4">
@@ -57,7 +56,7 @@ export default function LoginPage() {
               required
               autoFocus
               aria-label="账号"
-              className="h-11"
+              className="h-11 focus-visible:border-foreground/40 focus-visible:ring-foreground/10"
             />
           </Field>
 
@@ -69,7 +68,7 @@ export default function LoginPage() {
               autoComplete="current-password"
               required
               aria-label="密码"
-              className="h-11"
+              className="h-11 focus-visible:border-foreground/40 focus-visible:ring-foreground/10"
             />
           </Field>
 
@@ -83,21 +82,13 @@ export default function LoginPage() {
             type="submit"
             size="lg"
             disabled={busy || !username.trim() || !password}
-            className="h-11 w-full gap-1.5 font-semibold"
+            className="h-11 w-full gap-1.5 font-semibold focus-visible:ring-foreground/15"
           >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" strokeWidth={2} />}
             {busy ? '登录中…' : '登录'}
           </Button>
         </form>
       </div>
-
-      <p className="mt-5 max-w-[400px] text-center text-[12px] leading-5 text-muted-foreground/90">
-        没有注册入口，账号需要管理员在服务器上手动添加
-        <br />
-        <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-          npm -w server run user -- add 用户名
-        </code>
-      </p>
     </main>
   );
 }
