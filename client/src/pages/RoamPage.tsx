@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Bookmark,
   Check,
+  ChevronRight,
   EyeOff,
   FileText,
   Layers,
@@ -11,6 +12,7 @@ import {
   PenLine,
   Play,
   Plus,
+  Search,
   Scale,
   Star,
   Weight,
@@ -45,7 +47,8 @@ type CondKind =
   | 'type'
   | 'collection'
   | 'paper'
-  | 'favorite';
+  | 'favorite'
+  | 'search';
 
 /** 一条加权规则的命中范围 */
 type WeightScope =
@@ -120,7 +123,8 @@ type Cond =
   | { id: string; kind: 'type'; value: QuestionType }
   | { id: string; kind: 'collection'; ids: number[] }
   | { id: string; kind: 'paper'; ids: number[] }
-  | { id: string; kind: 'favorite' };
+  | { id: string; kind: 'favorite' }
+  | { id: string; kind: 'search'; value: string };
 
 interface RoamConfig {
   conds: Cond[];
@@ -148,6 +152,7 @@ const DEFAULTS: RoamConfig = {
   conds: [
     { id: 'c1', kind: 'wrong', minWrong: 1 },
     { id: 'c2', kind: 'cards', every: 5, types: [], collectionIds: [] },
+    { id: 'c3', kind: 'weight', rules: [] },
   ],
   timed: true,
   duration: 60,
@@ -178,6 +183,7 @@ const COND_ICONS: Record<CondKind, LucideIcon> = {
   collection: Library,
   paper: FileText,
   favorite: Star,
+  search: Search,
 };
 
 const KIND_LABELS: Record<CondKind, string> = {
@@ -191,12 +197,15 @@ const KIND_LABELS: Record<CondKind, string> = {
   collection: '题集',
   paper: '套卷',
   favorite: '已收藏',
+  search: '关键词',
 };
 
 /** 老配置归一化：新版加的字段在这里补齐，避免读到旧 localStorage 就白屏 */
 function normalizeConfig(raw: RoamConfig | null | undefined): RoamConfig {
   const base = raw ?? DEFAULTS;
-  const conds = (base.conds ?? []).map((cond): Cond => {
+  const rawConds = base.conds ?? [];
+  const weightCond = rawConds.find((cond): cond is Extract<Cond, { kind: 'weight' }> => cond.kind === 'weight');
+  const conds = rawConds.map((cond): Cond => {
     if (cond.kind === 'cards') {
       return { ...cond, every: cond.every ?? base.cardEvery ?? 5, types: cond.types ?? [], collectionIds: cond.collectionIds ?? [] };
     }
@@ -216,13 +225,61 @@ function normalizeConfig(raw: RoamConfig | null | undefined): RoamConfig {
     if (cond.kind === 'collection' || cond.kind === 'paper') return { ...cond, ids: cond.ids ?? [] };
     return cond;
   });
+  // 同类条件合并：老配置里可能加过多条，这里统一成每个维度一条（自评/题型保留多值）
+  const of = <K extends Cond['kind']>(kind: K) => conds.filter((cond): cond is Extract<Cond, { kind: K }> => cond.kind === kind);
+  const unique = <T,>(values: T[]) => Array.from(new Set(values));
+  const wrongCond = of('wrong').sort((a, b) => b.minWrong - a.minWrong)[0];
+  const unseenCond = of('unseen')[0];
+  const balanceCond = of('balance')[0];
+  const favoriteCond = of('favorite')[0];
+  const cardsCond = of('cards')[0];
+  const collectionCond = of('collection')[0];
+  const paperCond = of('paper')[0];
+  const searchCond = of('search').reverse().find((cond) => cond.value.trim());
+  const selfLevels = unique(of('self').map((cond) => cond.level));
+  const typeValues = unique(of('type').map((cond) => cond.value));
+  // 作答状态互斥：未练过 > 错题 > 自评 > 收藏（老配置里如果叠加了，只留优先级最高的一条）
+  const statusCandidate = unseenCond
+    ? 'unseen'
+    : wrongCond
+      ? 'wrong'
+      : selfLevels.length
+        ? 'self'
+        : favoriteCond
+          ? 'favorite'
+          : null;
+  const keepStatus = (kind: string) => statusCandidate === kind;
+  const others: Cond[] = [
+    ...(collectionCond ? [{ ...collectionCond, ids: unique(of('collection').flatMap((cond) => cond.ids)) }] : []),
+    ...(paperCond ? [{ ...paperCond, ids: unique(of('paper').flatMap((cond) => cond.ids)) }] : []),
+    ...(searchCond ? [{ ...searchCond, value: searchCond.value.trim() }] : []),
+    ...(keepStatus('wrong') && wrongCond ? [wrongCond] : []),
+    ...(keepStatus('unseen') && unseenCond ? [unseenCond] : []),
+    ...(balanceCond ? [balanceCond] : []),
+    ...(keepStatus('favorite') && favoriteCond ? [favoriteCond] : []),
+    ...(cardsCond ? [cardsCond] : []),
+    ...(keepStatus('self')
+      ? selfLevels.map((level): Cond => ({ id: `self-${level}`, kind: 'self', level }))
+      : []),
+    ...typeValues.map((value): Cond => ({ id: `type-${value}`, kind: 'type', value })),
+  ];
+  const weight: Extract<Cond, { kind: 'weight' }> = weightCond
+    ? {
+        ...weightCond,
+        rules: (weightCond.rules ?? []).map((rule) => ({
+          ...rule,
+          id: rule.id ?? Math.random().toString(36).slice(2, 8),
+          factor: Number.isFinite(rule.factor) && rule.factor > 0 ? rule.factor : 2,
+        })),
+      }
+    : { id: 'weight', kind: 'weight', rules: [] };
   // 老的 20/25/30/40 分钟档已下线，落在新档位之外就回到 1h
   const duration = DURATIONS.some((item) => item.value === base.duration) ? base.duration : DEFAULTS.duration;
   return {
     ...DEFAULTS,
     ...base,
     duration,
-    conds,
+    conds: [...others, weight],
     cardEvery: base.cardEvery ?? DEFAULTS.cardEvery,
     optionRandom: base.optionRandom ?? DEFAULTS.optionRandom,
     feedback: base.feedback ?? DEFAULTS.feedback,
@@ -259,11 +316,8 @@ function summaryOf(config: RoamConfig, allCollections: CollectionSummary[], allP
     if (cond.kind === 'wrong') return `错题 ≥${cond.minWrong} 次`;
     if (cond.kind === 'unseen') return '无作答记录';
     if (cond.kind === 'balance') return '平衡作答';
-    if (cond.kind === 'weight') {
-      return cond.rules.length
-        ? `加权 ${cond.rules.length} 条`
-        : '加权';
-    }
+    if (cond.kind === 'weight') return cond.rules.length ? `加权 ${cond.rules.length} 条` : '';
+    if (cond.kind === 'search') return cond.value.trim() ? `搜索「${cond.value.trim()}」` : '';
     if (cond.kind === 'cards') {
       const range = [
         cond.types.length ? cond.types.map((type) => CARD_TYPE_NAMES[type] ?? type).join('/') : '',
@@ -278,15 +332,16 @@ function summaryOf(config: RoamConfig, allCollections: CollectionSummary[], allP
     if (cond.kind === 'type') return TYPE_LABELS[cond.value];
     if (cond.kind === 'collection')
       return cond.ids.length === 0
-        ? '未选题集'
+        ? ''
         : cond.ids.map((id) => allCollections.find((item) => item.id === id)?.name ?? `#${id}`).slice(0, 2).join('、') +
           (cond.ids.length > 2 ? ` 等 ${cond.ids.length} 个` : '');
     return cond.ids.length === 0
-      ? '未选套卷'
+      ? ''
       : cond.ids.map((id) => allPapers.find((item) => item.id === id)?.full_name ?? `#${id}`).slice(0, 2).join('、') +
         (cond.ids.length > 2 ? ` 等 ${cond.ids.length} 套` : '');
   });
-  return parts.length ? parts.join(' · ') : '不限条件';
+  const kept = parts.filter(Boolean);
+  return kept.length ? kept.join(' · ') : '不限条件';
 }
 
 function newId() {
@@ -362,12 +417,10 @@ export default function RoamPage() {
   const [presets, setPresets] = usePersisted<RoamPreset[]>(PRESET_KEY, []);
   const [presetOpen, setPresetOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
-  const [adding, setAdding] = useState(false);
   const [picker, setPicker] = useState<{ condId?: string; ruleId?: string; kind: 'collection' | 'paper' } | null>(null);
   const [cardPicker, setCardPicker] = useState<string | null>(null);
   const [weightPicker, setWeightPicker] = useState<string | null>(null);
   const [ruleAdding, setRuleAdding] = useState<string | null>(null);
-  const [chipCond, setChipCond] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const collections = useAsync<CollectionSummary[]>(() => api.get('/collections'), [], { key: '/collections' });
@@ -377,7 +430,6 @@ export default function RoamPage() {
   const conds = config.conds ?? [];
   const patch = (next: Partial<RoamConfig>) => setConfig((prev) => ({ ...prev, ...next }));
   const updateCond = (id: string, next: Cond) => patch({ conds: conds.map((cond) => (cond.id === id ? next : cond)) });
-  const removeCond = (id: string) => patch({ conds: conds.filter((cond) => cond.id !== id) });
 
   const filter = useMemo(() => {
     const minWrong = Math.max(0, ...conds.filter((cond) => cond.kind === 'wrong').map((cond) => cond.minWrong));
@@ -389,6 +441,7 @@ export default function RoamPage() {
     const cardCond = conds.find((cond): cond is Extract<Cond, { kind: 'cards' }> => cond.kind === 'cards');
     const withCards = cardCond ? true : undefined;
     const weightCond = conds.find((cond): cond is Extract<Cond, { kind: 'weight' }> => cond.kind === 'weight');
+    const searchCond = conds.find((cond): cond is Extract<Cond, { kind: 'search' }> => cond.kind === 'search');
     const weights = weightCond?.rules.length
       ? weightCond.rules.map((rule) => {
           const scope = rule.scope;
@@ -414,6 +467,7 @@ export default function RoamPage() {
       paperIds: paperIds.length ? paperIds : undefined,
       questionTypes: types.length ? Array.from(new Set(types)) : undefined,
       favorite: conds.some((cond) => cond.kind === 'favorite') || undefined,
+      search: searchCond?.value.trim() || undefined,
       weights,
     };
   }, [conds, config.cardEvery, config.feedback]);
@@ -431,6 +485,7 @@ export default function RoamPage() {
     paperIds: filter.paperIds?.join(','),
     questionTypes: filter.questionTypes?.join(','),
     favorite: filter.favorite,
+    search: filter.search,
     // 加权规则是嵌套对象，只能整串传；不传就拿不到「加权到底改了多少」的预算
     weights: filter.weights ? JSON.stringify(filter.weights) : undefined,
   });
@@ -449,33 +504,114 @@ export default function RoamPage() {
     (session) => (session as SessionSummary & { scope?: string }).scope === 'roam',
   );
 
-  function addCond(kind: CondKind) {
-    const single = conds.find((cond) => cond.kind === kind);
-    if (
-      single &&
-      (kind === 'wrong' || kind === 'unseen' || kind === 'balance' || kind === 'cards' || kind === 'weight' || kind === 'favorite')
-    ) {
-      show(`「${KIND_LABELS[kind]}」条件已存在`, 'error');
-      setAdding(false);
+  // ── 固定条件区：范围 / 作答状态 / 题型 / 组卷 / 加权（固定最后） ──
+  const weightCond = conds.find((cond): cond is Extract<Cond, { kind: 'weight' }> => cond.kind === 'weight');
+  const wrongCond = conds.find((cond): cond is Extract<Cond, { kind: 'wrong' }> => cond.kind === 'wrong');
+  const selfConds = conds.filter((cond): cond is Extract<Cond, { kind: 'self' }> => cond.kind === 'self');
+  const typeConds = conds.filter((cond): cond is Extract<Cond, { kind: 'type' }> => cond.kind === 'type');
+  const cardsCond = conds.find((cond): cond is Extract<Cond, { kind: 'cards' }> => cond.kind === 'cards');
+  const searchCond = conds.find((cond): cond is Extract<Cond, { kind: 'search' }> => cond.kind === 'search');
+  const balancedOn = conds.some((cond) => cond.kind === 'balance');
+  const statusMode: 'all' | 'unseen' | 'wrong' | 'self' | 'favorite' = conds.some((cond) => cond.kind === 'unseen')
+    ? 'unseen'
+    : wrongCond
+      ? 'wrong'
+      : selfConds.length
+        ? 'self'
+        : conds.some((cond) => cond.kind === 'favorite')
+          ? 'favorite'
+          : 'all';
+  const selfLevelSet = new Set(selfConds.map((cond) => cond.level));
+  const typeSet = new Set(typeConds.map((cond) => cond.value));
+  const rangeCollectionIds = conds.flatMap((cond) => (cond.kind === 'collection' ? cond.ids : []));
+  const rangePaperIds = conds.flatMap((cond) => (cond.kind === 'paper' ? cond.ids : []));
+  const rangeCollectionLabel = rangeCollectionIds.length
+    ? rangeCollectionIds.map((id) => allCollections.find((item) => item.id === id)?.name ?? `#${id}`).join('、')
+    : '全部';
+  const rangePaperLabel = rangePaperIds.length
+    ? rangePaperIds.map((id) => allPapers.find((item) => item.id === id)?.full_name ?? `#${id}`).join('、')
+    : '全部';
+
+  /** 写回条件：加权永远保持一条、排在最后 */
+  function commitConds(next: Cond[]) {
+    const weight = conds.find((cond): cond is Extract<Cond, { kind: 'weight' }> => cond.kind === 'weight');
+    patch({ conds: [...next.filter((cond) => cond.kind !== 'weight'), weight ?? { id: 'weight', kind: 'weight', rules: [] }] });
+  }
+
+  function replaceKinds(kinds: CondKind[], next: Cond[]) {
+    commitConds([...conds.filter((cond) => !kinds.includes(cond.kind)), ...next]);
+  }
+
+  function setStatus(mode: 'all' | 'unseen' | 'wrong' | 'self' | 'favorite') {
+    const statusKinds: CondKind[] = ['unseen', 'wrong', 'self', 'favorite'];
+    if (mode === 'all') return replaceKinds(statusKinds, []);
+    if (mode === 'unseen') return replaceKinds(statusKinds, [{ id: 'unseen', kind: 'unseen' }]);
+    if (mode === 'favorite') return replaceKinds(statusKinds, [{ id: 'favorite', kind: 'favorite' }]);
+    if (mode === 'wrong')
+      return replaceKinds(statusKinds, [{ id: 'wrong', kind: 'wrong', minWrong: wrongCond?.minWrong ?? 1 }]);
+    return replaceKinds(
+      statusKinds,
+      selfConds.length ? selfConds : [{ id: 'self-dont_know', kind: 'self', level: 'dont_know' }],
+    );
+  }
+
+  function setWrongMin(minWrong: number) {
+    replaceKinds(['wrong', 'unseen', 'self', 'favorite'], [{ id: 'wrong', kind: 'wrong', minWrong }]);
+  }
+
+  function toggleSelfLevel(level: SelfLevel) {
+    const exists = selfLevelSet.has(level);
+    if (exists && selfConds.length === 1) return; // 至少留一个档位
+    const next = exists
+      ? selfConds.filter((cond) => cond.level !== level)
+      : [...selfConds, { id: `self-${level}`, kind: 'self' as const, level }];
+    replaceKinds(['unseen', 'wrong', 'self', 'favorite'], next);
+  }
+
+  function toggleType(value: QuestionType) {
+    const next = typeSet.has(value)
+      ? typeConds.filter((cond) => cond.value !== value)
+      : [...typeConds, { id: `type-${value}`, kind: 'type' as const, value }];
+    replaceKinds(['type'], next);
+  }
+
+  function toggleBalanced() {
+    replaceKinds(['balance'], balancedOn ? [] : [{ id: 'balance', kind: 'balance' }]);
+  }
+
+  function toggleCards() {
+    replaceKinds(
+      ['cards'],
+      cardsCond ? [] : [{ id: 'cards', kind: 'cards', every: config.cardEvery, types: [], collectionIds: [] }],
+    );
+  }
+
+  function openRangePicker(kind: 'collection' | 'paper') {
+    const existing = conds.find((cond) => cond.kind === kind);
+    if (existing) {
+      setPicker({ condId: existing.id, kind });
       return;
     }
-    const base = { id: newId() };
-    let cond: Cond;
-    if (kind === 'wrong') cond = { ...base, kind: 'wrong', minWrong: 1 };
-    else if (kind === 'unseen') cond = { ...base, kind: 'unseen' };
-    else if (kind === 'balance') cond = { ...base, kind: 'balance' };
-    else if (kind === 'cards') cond = { ...base, kind: 'cards', every: config.cardEvery, types: [], collectionIds: [] };
-    else if (kind === 'weight') cond = { ...base, kind: 'weight', rules: [] };
-    else if (kind === 'favorite') cond = { ...base, kind: 'favorite' };
-    else if (kind === 'self') cond = { ...base, kind: 'self', level: 'dont_know' };
-    else if (kind === 'type') cond = { ...base, kind: 'type', value: 'single' };
-    else if (kind === 'collection') cond = { ...base, kind: 'collection', ids: [] };
-    else cond = { ...base, kind: 'paper', ids: [] };
-    patch({ conds: [...conds, cond] });
-    setAdding(false);
-    if (kind === 'collection' || kind === 'paper') setPicker({ condId: cond.id, kind });
-    else if (kind === 'weight') setWeightPicker(cond.id);
+    const cond: Cond =
+      kind === 'collection' ? { id: newId(), kind: 'collection', ids: [] } : { id: newId(), kind: 'paper', ids: [] };
+    commitConds([...conds, cond]);
+    setPicker({ condId: cond.id, kind });
   }
+
+  function setSearch(value: string) {
+    replaceKinds(['search'], value.trim() ? [{ id: 'search', kind: 'search', value }] : []);
+  }
+
+  const [searchDraft, setSearchDraft] = useState(searchCond?.value ?? '');
+  useEffect(() => {
+    setSearchDraft(searchCond?.value ?? '');
+  }, [searchCond?.value]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (searchDraft !== (searchCond?.value ?? '')) setSearch(searchDraft);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft]);
 
   function savePreset() {
     const name = presetName.trim() || `预设 ${presets.length + 1}`;
@@ -559,14 +695,9 @@ export default function RoamPage() {
           : '未选套卷 · 全部';
       case 'favorite':
         return '只出收藏过的题';
+      case 'search':
+        return cond.value.trim() ? `搜索「${cond.value.trim()}」` : '关键词';
     }
-  }
-
-  function openCondConfig(cond: Cond) {
-    if (cond.kind === 'collection' || cond.kind === 'paper') setPicker({ condId: cond.id, kind: cond.kind });
-    else if (cond.kind === 'cards') setCardPicker(cond.id);
-    else if (cond.kind === 'weight') setWeightPicker(cond.id);
-    else if (cond.kind === 'wrong' || cond.kind === 'self' || cond.kind === 'type') setChipCond(cond.id);
   }
 
   function weightCondOf(condId: string | null | undefined) {
@@ -639,70 +770,168 @@ export default function RoamPage() {
               <Bookmark className="size-3.5" strokeWidth={2} />
               预设
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => setAdding(true)} className="gap-1 px-2.5">
-              <Plus className="size-3.5" strokeWidth={2.2} />
-              添加条件
-            </Button>
           </div>
         </div>
 
-        <div className="mt-3 divide-y divide-border overflow-hidden rounded-lg border border-border">
-          {conds.length === 0 ? (
-            <p className="px-3.5 py-3 text-meta text-muted-foreground">未加条件 · 全部题库</p>
-          ) : null}
-          {conds.map((cond) => {
-            const configurable =
-              cond.kind === 'wrong' ||
-              cond.kind === 'self' ||
-              cond.kind === 'type' ||
-              cond.kind === 'cards' ||
-              cond.kind === 'weight' ||
-              cond.kind === 'collection' ||
-              cond.kind === 'paper';
-            const body = (
-              <>
-                <span className="shrink-0 text-label font-medium text-foreground">{KIND_LABELS[cond.kind]}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-meta text-muted-foreground">{condSummary(cond)}</span>
-              </>
-            );
-            return (
-              <div key={cond.id} className="flex items-center gap-2.5 px-3.5 py-2">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
-                  {(() => {
-                    const Icon = COND_ICONS[cond.kind];
-                    return <Icon className="size-4" strokeWidth={1.8} />;
-                  })()}
-                </span>
-                {configurable ? (
-                  <button
-                    type="button"
-                    onClick={() => openCondConfig(cond)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
-                  >
-                    {body}
-                  </button>
-                ) : (
-                  <div className="flex min-w-0 flex-1 items-center gap-3">{body}</div>
-                )}
+        <div className="mt-3 space-y-2">
+          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+            <Row label="题集" hint={rangeCollectionIds.length ? undefined : '不选就是全部题集'}>
+              <button
+                type="button"
+                onClick={() => openRangePicker('collection')}
+                className="inline-flex max-w-[58%] items-center gap-0.5 text-label text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <span className="truncate">{rangeCollectionLabel}</span>
+                <ChevronRight className="size-3.5 shrink-0" strokeWidth={2} />
+              </button>
+            </Row>
+            <Row label="套卷" hint={rangePaperIds.length ? undefined : '不选就是全部套卷'}>
+              <button
+                type="button"
+                onClick={() => openRangePicker('paper')}
+                className="inline-flex max-w-[58%] items-center gap-0.5 text-label text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <span className="truncate">{rangePaperLabel}</span>
+                <ChevronRight className="size-3.5 shrink-0" strokeWidth={2} />
+              </button>
+            </Row>
+            <div className="flex items-center gap-2 px-3.5 py-2.5">
+              <Search className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.8} />
+              <input
+                value={searchDraft}
+                onChange={(event) => setSearchDraft(event.target.value)}
+                placeholder="关键词（题干包含）"
+                aria-label="题干关键词"
+                className="h-7 min-w-0 flex-1 bg-transparent text-label text-foreground outline-none placeholder:text-muted-foreground"
+              />
+              {searchDraft ? (
                 <button
                   type="button"
-                  onClick={() => removeCond(cond.id)}
-                  aria-label={`移除${KIND_LABELS[cond.kind]}条件`}
-                  className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:text-foreground"
+                  onClick={() => setSearchDraft('')}
+                  aria-label="清空关键词"
+                  className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
                 >
                   <X className="size-3.5" strokeWidth={2.2} />
                 </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-border px-3.5 py-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-label font-semibold text-foreground">作答状态</p>
+              <span className="text-meta text-muted-foreground">五选一</span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['all', '全部'],
+                  ['unseen', '未练过'],
+                  ['wrong', '错题'],
+                  ['self', '自评'],
+                  ['favorite', '已收藏'],
+                ] as const
+              ).map(([mode, label]) => (
+                <Chip key={mode} active={statusMode === mode} onClick={() => setStatus(mode)}>
+                  {label}
+                </Chip>
+              ))}
+            </div>
+            {statusMode === 'wrong' ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-meta text-muted-foreground">错</span>
+                {[1, 2, 3, 5].map((value) => (
+                  <Chip
+                    key={value}
+                    active={wrongCond?.minWrong === value}
+                    onClick={() => setWrongMin(value)}
+                  >
+                    ≥{value} 次
+                  </Chip>
+                ))}
               </div>
-            );
-          })}
+            ) : null}
+            {statusMode === 'self' ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-meta text-muted-foreground">自评</span>
+                {(['dont_know', 'lucky', 'understand'] as SelfLevel[]).map((level) => (
+                  <Chip key={level} active={selfLevelSet.has(level)} onClick={() => toggleSelfLevel(level)}>
+                    {SELF_LABELS[level]}
+                  </Chip>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="rounded-lg border border-border px-3.5 py-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-label font-semibold text-foreground">题型</p>
+              <span className="text-meta text-muted-foreground">不选就是全部</span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(['single', 'multi', 'blank'] as QuestionType[]).map((value) => (
+                <Chip key={value} active={typeSet.has(value)} onClick={() => toggleType(value)}>
+                  {TYPE_LABELS[value]}
+                </Chip>
+              ))}
+            </div>
+          </div>
+
+          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+            <Row label="平衡作答" hint="优先出作答次数少的题，不改变范围">
+              <Switch checked={balancedOn} onCheckedChange={toggleBalanced} />
+            </Row>
+            <Row label="知识点卡混排" hint="和题目共用一个题号，不判分">
+              <Switch checked={!!cardsCond} onCheckedChange={toggleCards} />
+            </Row>
+            {cardsCond ? (
+              <Row
+                label="卡片范围"
+                hint={`每 ${cardsCond.every ?? config.cardEvery} 题插 1 张 · ${cardCondLabel(cardsCond)}`}
+              >
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setCardPicker(cardsCond.id)}
+                  className="px-2.5"
+                >
+                  配置
+                </Button>
+              </Row>
+            ) : null}
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-border">
+            <button
+              type="button"
+              onClick={() => weightCond && setWeightPicker(weightCond.id)}
+              className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/30"
+            >
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
+                <Weight className="size-4" strokeWidth={1.8} />
+              </span>
+              <span className="shrink-0 text-label font-medium text-foreground">加权</span>
+              <span className="min-w-0 flex-1 truncate text-right text-meta text-muted-foreground">
+                {weightCond ? condSummary(weightCond) : '等概率'}
+              </span>
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-meta text-muted-foreground">固定</span>
+            </button>
+          </div>
         </div>
 
-        <p className="mt-2.5 text-center text-meta tabular-nums text-muted-foreground">
+        <p
+          className={cn(
+            'mt-2.5 text-center text-meta tabular-nums',
+            !preview.loading && !preview.error && total === 0 ? 'text-destructive' : 'text-muted-foreground',
+          )}
+        >
           {preview.loading
             ? '统计中'
             : preview.error
               ? '统计失败'
-              : `范围 ${total} 题${cardTotal > 0 ? ` · 卡 ${cardTotal} 张` : ''} · 每组 33 题`}
+              : total === 0
+                ? '这组条件没有交集 · 去掉一部分再试'
+                : `范围 ${total} 题${cardTotal > 0 ? ` · 卡 ${cardTotal} 张` : ''} · 每组 33 题`}
         </p>
 
         <div className="mt-3">
@@ -863,8 +1092,8 @@ export default function RoamPage() {
             <div className="space-y-4 pb-2">
               <section>
                 <p className="mb-2 text-label font-semibold text-foreground">插入频率</p>
-                <div className="flex gap-1.5">
-                  {[3, 5, 10].map((value) => {
+                <div className="flex flex-wrap gap-1.5">
+                  {[1, 2, 3, 5, 10].map((value) => {
                     const active = (cond.every ?? config.cardEvery) === value;
                     return (
                       <Chip
@@ -945,45 +1174,6 @@ export default function RoamPage() {
                   ) : null}
                 </div>
               </section>
-            </div>
-          );
-        })()}
-      </Modal>
-
-      <Modal open={chipCond !== null} onClose={() => setChipCond(null)} title="条件配置">
-        {(() => {
-          const cond = conds.find((item) => item.id === chipCond);
-          if (!cond || (cond.kind !== 'wrong' && cond.kind !== 'self' && cond.kind !== 'type')) return null;
-          const values: { key: string; label: string; active: boolean; onClick: () => void }[] =
-            cond.kind === 'wrong'
-              ? [1, 2, 3].map((value) => ({
-                  key: String(value),
-                  label: `≥${value} 次`,
-                  active: cond.minWrong === value,
-                  onClick: () => updateCond(cond.id, { ...cond, minWrong: value }),
-                }))
-              : cond.kind === 'self'
-                ? (['dont_know', 'lucky', 'understand'] as SelfLevel[]).map((level) => ({
-                    key: level,
-                    label: SELF_LABELS[level],
-                    active: cond.level === level,
-                    onClick: () => updateCond(cond.id, { ...cond, level }),
-                  }))
-                : (['single', 'multi', 'blank'] as QuestionType[]).map((value) => ({
-                    key: value,
-                    label: TYPE_LABELS[value],
-                    active: cond.value === value,
-                    onClick: () => updateCond(cond.id, { ...cond, value }),
-                  }));
-          return (
-            <div className="pb-2">
-              <div className="flex flex-wrap gap-1.5">
-                {values.map((item) => (
-                  <Chip key={item.key} active={item.active} onClick={item.onClick}>
-                    {item.label}
-                  </Chip>
-                ))}
-              </div>
             </div>
           );
         })()}
@@ -1100,22 +1290,6 @@ export default function RoamPage() {
               className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors active:opacity-70"
             >
               <span className="min-w-0 truncate text-label font-medium text-foreground">{option.label}</span>
-              <Plus className="size-4 shrink-0 text-muted-foreground" strokeWidth={2} />
-            </button>
-          ))}
-        </div>
-      </Modal>
-
-      <Modal open={adding} onClose={() => setAdding(false)} title="添加条件">
-        <div className="divide-y divide-border">
-          {(Object.keys(KIND_LABELS) as CondKind[]).map((kind) => (
-            <button
-              key={kind}
-              type="button"
-              onClick={() => addCond(kind)}
-              className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors active:opacity-70"
-            >
-              <span className="min-w-0 truncate text-label font-medium text-foreground">{KIND_LABELS[kind]}</span>
               <Plus className="size-4 shrink-0 text-muted-foreground" strokeWidth={2} />
             </button>
           ))}
