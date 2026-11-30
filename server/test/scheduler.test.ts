@@ -1,8 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestContext, destroyTestContext, type TestContext } from './helpers.js';
-import { nextCard, startSession, submitAttempt } from '../src/services/scheduler.js';
-import { dayKey, getStudyTimezone } from '../src/services/reviewPolicy.js';
+import {
+  nextCard as nextCardRaw,
+  startSession as startSessionRaw,
+  submitAttempt as submitAttemptRaw,
+} from '../src/services/scheduler.js';
+import { dayKey, getStudyTimezone as getStudyTimezoneRaw } from '../src/services/reviewPolicy.js';
+import { asUser } from '../src/lib/scope.js';
 import type { DB } from '../src/db/index.js';
+
+/** 这些 service 直接从测试调用，没有 HTTP 请求上下文，显式以 1 号账号身份跑 */
+function withUser<T extends (...args: never[]) => unknown>(fn: T): T {
+  return ((...args: never[]) => asUser(1, () => fn(...args))) as unknown as T;
+}
+const startSession = withUser(startSessionRaw);
+const nextCard = withUser(nextCardRaw);
+const submitAttempt = withUser(submitAttemptRaw);
+const getStudyTimezone = withUser(getStudyTimezoneRaw);
 
 /**
  * 快刷调度验收测试（不依赖真实时钟：所有 now 都由这里注入）
@@ -15,7 +29,7 @@ const TZ = 'Asia/Shanghai';
 beforeEach(async () => {
   ctx = await createTestContext();
   db = ctx.holder.db;
-  db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('studyTimezone', ?, ?)").run(
+  db.prepare("INSERT OR REPLACE INTO settings (user_id, key, value, updated_at) VALUES (1, 'studyTimezone', ?, ?)").run(
     JSON.stringify(TZ),
     new Date().toISOString(),
   );

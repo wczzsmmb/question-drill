@@ -6,6 +6,8 @@ import { snapshotFromRow } from '../services/questionService.js';
 export interface SeedOptions {
   force?: boolean;
   attachmentsDir?: string;
+  /** 演示数据里的个人记录（解析/标注/复习记录）写到哪个账号，默认 1 号 */
+  userId?: number;
 }
 
 interface SeedQuestion {
@@ -974,6 +976,8 @@ const DEMO_IMAGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="640" heig
 
 /** 写入演示题库；若已有题集则默认跳过。 */
 export function seedDemo(db: DB, options: SeedOptions = {}): { seeded: boolean; message: string } {
+  // 演示的个人数据（解析/标注/复习记录）需要一个归属账号
+  const ownerId = options.userId ?? 1;
   const existing = (db.prepare('SELECT COUNT(*) AS n FROM collections').get() as { n: number }).n;
   if (existing > 0 && !options.force) {
     return { seeded: false, message: '数据库已有题集，跳过演示数据初始化' };
@@ -989,6 +993,15 @@ export function seedDemo(db: DB, options: SeedOptions = {}): { seeded: boolean; 
     }
     db.transaction(() => {
       db.exec('DELETE FROM card_reviews');
+      db.exec('DELETE FROM card_attempts');
+      db.exec('DELETE FROM card_progress');
+      db.exec('DELETE FROM card_favorites');
+      db.exec('DELETE FROM question_favorites');
+      db.exec('DELETE FROM practice_session_cards');
+      db.exec('DELETE FROM study_session_shows');
+      db.exec('DELETE FROM study_sessions');
+      db.exec('DELETE FROM study_round_members');
+      db.exec('DELETE FROM study_rounds');
       db.exec('DELETE FROM card_questions');
       db.exec('DELETE FROM card_knowledge');
       db.exec('DELETE FROM cards');
@@ -1109,8 +1122,8 @@ export function seedDemo(db: DB, options: SeedOptions = {}): { seeded: boolean; 
     const personal = '物质的唯一特性是客观实在性。注意区分：运动是物质的根本属性，客观实在性才是唯一特性。';
     const personalVersion = 1;
     db.prepare(
-      'INSERT INTO question_personal_analysis (question_id, content, version, updated_at) VALUES (?, ?, ?, ?)',
-    ).run(firstQ, personal, personalVersion, nowIso());
+      'INSERT INTO question_personal_analysis (user_id, question_id, content, version, updated_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(ownerId, firstQ, personal, personalVersion, nowIso());
     db.prepare(
       "INSERT INTO analysis_edits (question_id, content, version, action, created_at) VALUES (?, ?, ?, 'edit', ?)",
     ).run(firstQ, personal, personalVersion, nowIso());
@@ -1120,11 +1133,12 @@ export function seedDemo(db: DB, options: SeedOptions = {}): { seeded: boolean; 
     const annotationId = Number(
       db
         .prepare(
-          `INSERT INTO annotations (question_id, source, block_id, start_offset, end_offset, quote, color, note,
+          `INSERT INTO annotations (user_id, question_id, source, block_id, start_offset, end_offset, quote, color, note,
             content_type, study_requirement, tags, analysis_version, status, created_at, updated_at)
-           VALUES (?, 'personal', 'p0', ?, ?, ?, 'blue', ?, 'knowledge', 'memorize', ?, ?, 'active', ?, ?)`,
+           VALUES (?, ?, 'personal', 'p0', ?, ?, ?, 'blue', ?, 'knowledge', 'memorize', ?, ?, 'active', ?, ?)`,
         )
         .run(
+          ownerId,
           firstQ,
           start,
           start + quote.length,
@@ -1145,10 +1159,10 @@ export function seedDemo(db: DB, options: SeedOptions = {}): { seeded: boolean; 
     const dq = defaultText.indexOf(defaultQuote);
     if (dq >= 0) {
       db.prepare(
-        `INSERT INTO annotations (question_id, source, block_id, start_offset, end_offset, quote, color, note,
+        `INSERT INTO annotations (user_id, question_id, source, block_id, start_offset, end_offset, quote, color, note,
           content_type, study_requirement, tags, analysis_version, status, created_at, updated_at)
-         VALUES (?, 'default', 'p0', ?, ?, ?, 'green', '', 'knowledge', 'understand', '[]', 1, 'active', ?, ?)`,
-      ).run(secondQ, dq, dq + defaultQuote.length, defaultQuote, nowIso(), nowIso());
+         VALUES (?, ?, 'default', 'p0', ?, ?, ?, 'green', '', 'knowledge', 'understand', '[]', 1, 'active', ?, ?)`,
+      ).run(ownerId, secondQ, dq, dq + defaultQuote.length, defaultQuote, nowIso(), nowIso());
     }
 
     // 背诵卡片：四种类型，关联考点与题目
@@ -1383,12 +1397,12 @@ export function seedDemo(db: DB, options: SeedOptions = {}): { seeded: boolean; 
     // 让两张卡片已经有复习记录，验证“今日到期”和间隔规则
     const dueCard = db.prepare("SELECT id FROM cards WHERE title = '新发展理念'").get() as { id: number };
     db.prepare(
-      "INSERT INTO card_reviews (card_id, rating, reviewed_at, next_due_at, interval_days) VALUES (?, 'good', ?, ?, 1)",
-    ).run(dueCard.id, new Date(Date.now() - 2 * 86400000).toISOString(), new Date(Date.now() - 86400000).toISOString());
+      "INSERT INTO card_reviews (user_id, card_id, rating, reviewed_at, next_due_at, interval_days) VALUES (?, ?, 'good', ?, ?, 1)",
+    ).run(ownerId, dueCard.id, new Date(Date.now() - 2 * 86400000).toISOString(), new Date(Date.now() - 86400000).toISOString());
     const laterCard = db.prepare("SELECT id FROM cards WHERE title = '物质与意识的辩证关系'").get() as { id: number };
     db.prepare(
-      "INSERT INTO card_reviews (card_id, rating, reviewed_at, next_due_at, interval_days) VALUES (?, 'good', ?, ?, 3)",
-    ).run(laterCard.id, nowIso(), new Date(Date.now() + 3 * 86400000).toISOString());
+      "INSERT INTO card_reviews (user_id, card_id, rating, reviewed_at, next_due_at, interval_days) VALUES (?, ?, 'good', ?, ?, 3)",
+    ).run(ownerId, laterCard.id, nowIso(), new Date(Date.now() + 3 * 86400000).toISOString());
 
     return { seeded: true, message: `已写入演示数据：${createdPaperIds.length} 套试卷，${createdQuestionIds.length} 道题` };
   })();

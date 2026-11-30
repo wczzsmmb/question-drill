@@ -22,6 +22,14 @@ export function conflict(message = '数据已在其他设备更新', details?: u
   return new HttpError(409, message, 'conflict', details);
 }
 
+export function unauthorized(message = '请先登录'): HttpError {
+  return new HttpError(401, message, 'unauthorized');
+}
+
+export function forbidden(message = '没有权限'): HttpError {
+  return new HttpError(403, message, 'forbidden');
+}
+
 export function parseJson<T>(text: string | null | undefined, fallback: T): T {
   if (!text) return fallback;
   try {

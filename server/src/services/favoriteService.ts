@@ -1,5 +1,6 @@
-import type { DB } from '../db/index.js';
+import { type DB, nowIso } from '../db/index.js';
 import { notFound } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 
 /**
  * 收藏按「题–知识点」连通块为单位：
@@ -40,17 +41,33 @@ function component(db: DB, seed: { kind: 'q' | 'c'; id: number }): { questions: 
 }
 
 function applyFavorite(db: DB, target: { questions: number[]; cards: number[] }, favorite: boolean): void {
-  const value = favorite ? 1 : 0;
   if (target.questions.length) {
-    db.prepare(
-      `UPDATE questions SET favorite = ? WHERE id IN (${target.questions.map(() => '?').join(',')})`,
-    ).run(value, ...target.questions);
+    const placeholders = target.questions.map(() => '?').join(',');
+    if (favorite) {
+      const stmt = db.prepare(
+        'INSERT OR IGNORE INTO question_favorites (user_id, question_id, created_at) VALUES (?, ?, ?)',
+      );
+      const at = nowIso();
+      for (const id of target.questions) stmt.run(uid(), id, at);
+    } else {
+      db.prepare(
+        `DELETE FROM question_favorites WHERE user_id = ? AND question_id IN (${placeholders})`,
+      ).run(uid(), ...target.questions);
+    }
   }
   if (target.cards.length) {
-    db.prepare(`UPDATE cards SET favorite = ? WHERE id IN (${target.cards.map(() => '?').join(',')})`).run(
-      value,
-      ...target.cards,
-    );
+    const placeholders = target.cards.map(() => '?').join(',');
+    if (favorite) {
+      const stmt = db.prepare(
+        'INSERT OR IGNORE INTO card_favorites (user_id, card_id, created_at) VALUES (?, ?, ?)',
+      );
+      const at = nowIso();
+      for (const id of target.cards) stmt.run(uid(), id, at);
+    } else {
+      db.prepare(
+        `DELETE FROM card_favorites WHERE user_id = ? AND card_id IN (${placeholders})`,
+      ).run(uid(), ...target.cards);
+    }
   }
 }
 

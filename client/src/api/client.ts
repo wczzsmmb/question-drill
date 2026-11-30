@@ -1,5 +1,8 @@
 import { invalidateCache } from './cache';
 
+/** 会话失效（401）时广播：AuthContext 收到后退回登录页 */
+const UNAUTHORIZED = 'kaoyan:unauthorized';
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -30,6 +33,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const payload: unknown = contentType.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) {
     const error = payload as { error?: { code?: string; message?: string; details?: unknown } };
+    // 登录接口自己的 401 由登录页显示，不能广播（否则会自己踢自己）
+    if (response.status === 401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/me')) {
+      invalidateCache();
+      window.dispatchEvent(new Event(UNAUTHORIZED));
+    }
     throw new ApiError(
       response.status,
       error.error?.message ?? `请求失败（${response.status}）`,

@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { notFound } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 
 export interface RecordFilter {
   paperId?: number;
@@ -31,7 +32,9 @@ const SUMMARY_SELECT = `
 `;
 
 export function sessionSummary(db: DB, id: number) {
-  const row = db.prepare(`${SUMMARY_SELECT} WHERE s.id = ?`).get(id) as Record<string, unknown> | undefined;
+  const row = db.prepare(`${SUMMARY_SELECT} WHERE s.id = ? AND s.user_id = ${uid()}`).get(id) as
+    | Record<string, unknown>
+    | undefined;
   if (!row) throw notFound('练习记录不存在');
   return serializeSummary(row);
 }
@@ -72,7 +75,7 @@ export function serializeSummary(row: Record<string, unknown>) {
 }
 
 export function listRecords(db: DB, filter: RecordFilter) {
-  const where: string[] = [];
+  const where: string[] = [`s.user_id = ${uid()}`];
   const params: unknown[] = [];
   if (filter.paperId) {
     where.push('s.paper_id = ?');
@@ -115,26 +118,27 @@ export function listRecords(db: DB, filter: RecordFilter) {
 export function paperSessionOverview(db: DB, paperId: number) {
   const groups = (['full', 'mistakes', 'custom'] as const).map((kind) => {
     const total = (
-      db.prepare('SELECT COUNT(*) AS n FROM practice_sessions WHERE paper_id = ? AND kind = ?').get(paperId, kind) as {
+      db.prepare('SELECT COUNT(*) AS n FROM practice_sessions WHERE paper_id = ? AND kind = ? AND user_id = ?').get(paperId, kind, uid()) as {
         n: number;
       }
     ).n;
     const inProgress = (
       db
         .prepare(
-          "SELECT COUNT(*) AS n FROM practice_sessions WHERE paper_id = ? AND kind = ? AND status = 'in_progress'",
+          "SELECT COUNT(*) AS n FROM practice_sessions WHERE paper_id = ? AND kind = ? AND status = 'in_progress' AND user_id = ?",
         )
-        .get(paperId, kind) as { n: number }
+        .get(paperId, kind, uid()) as { n: number }
     ).n;
     const items = db
-      .prepare(`${SUMMARY_SELECT} WHERE s.paper_id = ? AND s.kind = ? ORDER BY s.sequence_number DESC LIMIT 5`)
+      .prepare(`${SUMMARY_SELECT} WHERE s.user_id = ${uid()} AND s.paper_id = ? AND s.kind = ? ORDER BY s.sequence_number DESC LIMIT 5`)
       .all(paperId, kind) as Record<string, unknown>[];
     return { kind, label: KIND_LABELS[kind], total, inProgress, items: items.map(serializeSummary) };
   });
   const fullScores = db
     .prepare(
       `SELECT score, max_score, completed_at FROM practice_sessions
-       WHERE paper_id = ? AND kind = 'full' AND status = 'completed' AND is_graded = 1 ORDER BY completed_at DESC`,
+       WHERE paper_id = ? AND kind = 'full' AND status = 'completed' AND is_graded = 1 AND user_id = ${uid()}
+       ORDER BY completed_at DESC`,
     )
     .all(paperId);
   return { groups, fullScores };
@@ -142,13 +146,13 @@ export function paperSessionOverview(db: DB, paperId: number) {
 
 export function recentActivity(db: DB, limit = 5) {
   const rows = db
-    .prepare(`${SUMMARY_SELECT} WHERE s.status = 'completed' ORDER BY s.completed_at DESC, s.id DESC LIMIT ?`)
+    .prepare(`${SUMMARY_SELECT} WHERE s.status = 'completed' AND s.user_id = ${uid()} ORDER BY s.completed_at DESC, s.id DESC LIMIT ?`)
     .all(limit) as Record<string, unknown>[];
   return rows.map(serializeSummary);
 }
 
 export function touchSession(db: DB, id: number) {
-  db.prepare('UPDATE practice_sessions SET version = version + 1 WHERE id = ?').run(id);
+  db.prepare('UPDATE practice_sessions SET version = version + 1 WHERE id = ? AND user_id = ?').run(id, uid());
 }
 
 export function completedAtNow() {

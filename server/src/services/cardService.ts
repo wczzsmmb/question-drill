@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest, notFound, parseJson } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 import {
   dayStart,
   getLadder,
@@ -61,8 +62,8 @@ export interface CardFilter {
 
 export function currentAnalysisVersion(db: DB, questionId: number): { version: number; text: string } {
   const personal = db
-    .prepare('SELECT content, version FROM question_personal_analysis WHERE question_id = ?')
-    .get(questionId) as { content: string; version: number } | undefined;
+    .prepare('SELECT content, version FROM question_personal_analysis WHERE question_id = ? AND user_id = ?')
+    .get(questionId, uid()) as { content: string; version: number } | undefined;
   if (personal) return { version: personal.version, text: personal.content };
   const q = db
     .prepare('SELECT default_analysis, default_analysis_version FROM questions WHERE id = ?')
@@ -85,9 +86,12 @@ function cardBase(db: DB, row: Record<string, unknown>) {
        WHERE cq.card_id=? ORDER BY p.id, q.number`,
     )
     .all(row.id);
-  const progressRow = db.prepare('SELECT * FROM card_progress WHERE card_id = ?').get(row.id) as
+  const progressRow = db.prepare('SELECT * FROM card_progress WHERE card_id = ? AND user_id = ?').get(row.id, uid()) as
     | Record<string, unknown>
     | undefined;
+  const favoriteRow = db
+    .prepare('SELECT 1 AS favorite FROM card_favorites WHERE user_id = ? AND card_id = ?')
+    .get(uid(), row.id) as { favorite: number } | undefined;
   const progress = progressRow ? progressFromRow(progressRow) : null;
   const ladder = getLadder(db);
   const nextDue = progress?.dueAt ?? null;
@@ -111,7 +115,7 @@ function cardBase(db: DB, row: Record<string, unknown>) {
     sourceKind: row.source_kind,
     sourceAnalysisVersion: row.source_analysis_version,
     edited: !!row.edited,
-    favorite: !!row.favorite,
+    favorite: !!favoriteRow,
     studyRequirement: row.study_requirement,
     contentType: row.content_type,
     createdAt: row.created_at,
@@ -179,27 +183,27 @@ export function cardWhere(filter: CardFilter): { sql: string; params: unknown[] 
     if (selfLevel) {
       cond.push(
         `EXISTS (SELECT 1 FROM card_questions cq WHERE cq.card_id=c.id AND COALESCE(
-          (SELECT m.level FROM question_marks m WHERE m.question_id=cq.question_id),
-          (SELECT sa.level FROM self_assessments sa WHERE sa.question_id=cq.question_id ORDER BY sa.id DESC LIMIT 1)
+          (SELECT m.level FROM question_marks m WHERE m.question_id=cq.question_id AND m.user_id=${uid()}),
+          (SELECT sa.level FROM self_assessments sa WHERE sa.question_id=cq.question_id AND sa.user_id=${uid()} ORDER BY sa.id DESC LIMIT 1)
         ) = ?)`,
       );
       params.push(selfLevel);
     } else {
       cond.push(
         `EXISTS (SELECT 1 FROM card_questions cq WHERE cq.card_id=c.id AND cq.question_id IN (
-          SELECT a.question_id FROM question_attempts a GROUP BY a.question_id ${having}))`,
+          SELECT a.question_id FROM question_attempts a WHERE a.user_id=${uid()} GROUP BY a.question_id ${having}))`,
       );
     }
   }
   if (filter.source === 'unseen') {
-    cond.push('NOT EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id)');
+    cond.push(`NOT EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id AND p.user_id=${uid()})`);
   }
   if (filter.source === 'reviewed') {
-    cond.push('EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id)');
+    cond.push(`EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id AND p.user_id=${uid()})`);
   }
   if (filter.source === 'due') {
     cond.push(
-      `EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id AND COALESCE(p.due_at, '1970-01-01') <= ?)`,
+      `EXISTS (SELECT 1 FROM card_progress p WHERE p.card_id=c.id AND p.user_id=${uid()} AND COALESCE(p.due_at, '1970-01-01') <= ?)`,
     );
     params.push(nowIso());
   }
@@ -208,7 +212,11 @@ export function cardWhere(filter: CardFilter): { sql: string; params: unknown[] 
     cond.push('(c.title LIKE ? OR c.front LIKE ? OR c.back LIKE ? OR c.cloze_text LIKE ?)');
     params.push(like, like, like, like);
   }
-  if (filter.favorite) cond.push('c.favorite = 1');
+  if (filter.favorite) {
+    cond.push(
+      `EXISTS (SELECT 1 FROM card_favorites f WHERE f.user_id=${uid()} AND f.card_id=c.id)`,
+    );
+  }
   return { sql: cond.length ? `WHERE ${cond.join(' AND ')}` : '', params };
 }
 
@@ -227,7 +235,7 @@ export function listCards(db: DB, filter: CardFilter) {
   // progress：没复习过的排最前，其余按成熟度到期时间从早到晚
   const orderBy =
     filter.order === 'progress'
-      ? `ORDER BY COALESCE((SELECT p.due_at FROM card_progress p WHERE p.card_id=c.id), '0000') ASC, c.id ASC`
+      ? `ORDER BY COALESCE((SELECT p.due_at FROM card_progress p WHERE p.card_id=c.id AND p.user_id=${uid()}), '0000') ASC, c.id ASC`
       : 'ORDER BY c.updated_at DESC, c.id DESC';
   const rows = db
     .prepare(`SELECT c.* FROM cards c ${sql} ${orderBy} LIMIT ? OFFSET ?`)
@@ -246,8 +254,8 @@ export function getCard(db: DB, id: number) {
   if (!row) throw notFound('背诵卡不存在');
   // 作答流水（一次展示一条，改评级只更新同一行）
   const reviews = db
-    .prepare('SELECT * FROM card_attempts WHERE card_id=? ORDER BY answered_at DESC, id DESC LIMIT 20')
-    .all(id)
+    .prepare('SELECT * FROM card_attempts WHERE card_id=? AND user_id=? ORDER BY answered_at DESC, id DESC LIMIT 20')
+    .all(id, uid())
     .map((r) => {
       const row = r as Record<string, unknown>;
       const after = row.progress_after ? (JSON.parse(String(row.progress_after)) as Record<string, unknown>) : null;
@@ -417,7 +425,7 @@ export function cardProgress(db: DB, filter: CardFilter): CardProgress {
          SUM(CASE WHEN p.last_rating = 'again' THEN 1 ELSE 0 END) AS again,
          SUM(CASE WHEN p.last_rating = 'hard' THEN 1 ELSE 0 END) AS hard,
          SUM(CASE WHEN p.last_rating = 'good' THEN 1 ELSE 0 END) AS good
-       FROM cards c LEFT JOIN card_progress p ON p.card_id = c.id
+       FROM cards c LEFT JOIN card_progress p ON p.card_id = c.id AND p.user_id = ${uid()}
        ${sql}`,
     )
     .get(nowIso(), STABLE_LEVEL, ...params) as Record<string, number | null>;
@@ -440,12 +448,12 @@ export function resetCardReviews(db: DB, filter: CardFilter): { cleared: number;
   const { sql, params } = cardWhere(filter);
   return db.transaction(() => {
     const cleared = db
-      .prepare(`DELETE FROM card_progress WHERE card_id IN (SELECT c.id FROM cards c ${sql})`)
+      .prepare(`DELETE FROM card_progress WHERE user_id = ${uid()} AND card_id IN (SELECT c.id FROM cards c ${sql})`)
       .run(...params).changes;
     const invalidatedRounds = db
       .prepare(
         `UPDATE study_rounds SET invalidated_at = ?
-         WHERE completed_at IS NULL AND invalidated_at IS NULL
+         WHERE user_id = ${uid()} AND completed_at IS NULL AND invalidated_at IS NULL
            AND id IN (
              SELECT m.round_id FROM study_round_members m
              WHERE m.card_id IN (SELECT c.id FROM cards c ${sql})
@@ -462,20 +470,20 @@ export function cardStats(db: DB) {
     db
       .prepare(
         `SELECT COUNT(*) AS n FROM card_progress p
-         WHERE COALESCE(p.due_at, '1970-01-01') <= ?`,
+         WHERE p.user_id = ${uid()} AND COALESCE(p.due_at, '1970-01-01') <= ?`,
       )
       .get(nowIso()) as { n: number }
   ).n;
   const reviews = db
     .prepare(
       `SELECT effective_rating AS rating, COUNT(*) AS n FROM card_attempts
-       WHERE effective_rating <> 'seen' AND answered_at >= ? GROUP BY effective_rating`,
+       WHERE user_id = ${uid()} AND effective_rating <> 'seen' AND answered_at >= ? GROUP BY effective_rating`,
     )
     .all(new Date(Date.now() - 30 * 86_400_000).toISOString()) as { rating: string; n: number }[];
   const todayStart = dayStart(new Date(), getStudyTimezone(db)).toISOString();
   const reviewedToday = (
     db
-      .prepare(`SELECT COUNT(*) AS n FROM card_attempts WHERE effective_rating <> 'seen' AND answered_at >= ?`)
+      .prepare(`SELECT COUNT(*) AS n FROM card_attempts WHERE user_id = ${uid()} AND effective_rating <> 'seen' AND answered_at >= ?`)
       .get(todayStart) as { n: number }
   ).n;
   return { total, due, reviewedToday, ratingsLast30Days: reviews };

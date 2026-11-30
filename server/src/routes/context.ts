@@ -8,6 +8,8 @@ export interface AppContext {
   attachmentsDir: string;
   clientDist: string;
   settings: AppSettings;
+  /** 生产环境（HTTPS）下会话 Cookie 要带 Secure */
+  secureCookies: boolean;
 }
 
 export function num(v: unknown): number | undefined {

@@ -1,5 +1,6 @@
 import { type DB } from '../db/index.js';
 import { parseJson } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 
 /**
  * 背诵调度：成熟度档位（唯一引擎）
@@ -57,8 +58,8 @@ export function emptyProgress(): CardProgressState {
 }
 
 /** 梯子：优先用 settings.reviewIntervals.good（老设置继续生效），坏了就回默认 */
-export function getLadder(db: DB): number[] {
-  const row = db.prepare("SELECT value FROM settings WHERE key = 'reviewIntervals'").get() as
+export function getLadder(db: DB, userId: number = uid()): number[] {
+  const row = db.prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'reviewIntervals'").get(userId) as
     | { value: string }
     | undefined;
   const parsed = row ? parseJson<{ good?: unknown }>(row.value, {}) : {};
@@ -68,8 +69,8 @@ export function getLadder(db: DB): number[] {
   return good.length > 0 ? good : [...DEFAULT_LADDER_DAYS];
 }
 
-export function getStudyTimezone(db: DB): string {
-  const row = db.prepare("SELECT value FROM settings WHERE key = 'studyTimezone'").get() as
+export function getStudyTimezone(db: DB, userId: number = uid()): string {
+  const row = db.prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'studyTimezone'").get(userId) as
     | { value: string }
     | undefined;
   const raw = row ? parseJson<string>(row.value, '') : '';
@@ -227,9 +228,21 @@ export function progressFromRow(row: Record<string, unknown> | undefined): CardP
  * 「seen」只当浏览历史，不产生档位、不推进到期日。
  * 迁移过程里不追加 attempts（那是作答流水，历史记录留在 card_reviews 里查）。
  */
+/** 迁移期的设置读取：v15 跑的时候 settings 还没有 user_id 列，不能走 getLadder */
+function legacySetting(db: DB, key: string): string {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? '';
+}
+
 export function replayCardReviews(db: DB): void {
-  const ladder = getLadder(db);
-  const timeZone = getStudyTimezone(db);
+  // 迁移期调用（v15，早于多用户改造）：settings 还是旧结构、老数据全部归 1 号账号
+  const parsedLadder = parseJson<{ good?: unknown }>(legacySetting(db, 'reviewIntervals'), {});
+  const good = Array.isArray(parsedLadder.good)
+    ? parsedLadder.good.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+    : [];
+  const ladder = good.length > 0 ? good : [...DEFAULT_LADDER_DAYS];
+  const rawTimezone = parseJson<string>(legacySetting(db, 'studyTimezone'), '');
+  const timeZone = typeof rawTimezone === 'string' && rawTimezone.trim() ? rawTimezone.trim() : DEFAULT_TIMEZONE;
   const cards = db
     .prepare(
       `SELECT DISTINCT card_id FROM card_reviews WHERE rating IN ('again','hard','good') ORDER BY card_id`,

@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest, notFound, parseJson } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 
 export type AnalysisSource = 'personal' | 'default' | 'stem';
 
@@ -53,8 +54,8 @@ export function questionTexts(db: DB, questionId: number): Record<AnalysisSource
     .get(questionId) as { stem: string; default_analysis: string; default_analysis_version: number } | undefined;
   if (!q) throw notFound('题目不存在');
   const personal = db
-    .prepare('SELECT content, version FROM question_personal_analysis WHERE question_id = ?')
-    .get(questionId) as { content: string; version: number } | undefined;
+    .prepare('SELECT content, version FROM question_personal_analysis WHERE user_id = ? AND question_id = ?')
+    .get(uid(), questionId) as { content: string; version: number } | undefined;
   return {
     stem: { text: q.stem, version: 0 },
     default: { text: q.default_analysis, version: q.default_analysis_version },
@@ -66,8 +67,8 @@ export function questionTexts(db: DB, questionId: number): Record<AnalysisSource
 
 export function listAnnotations(db: DB, questionId: number): AnnotationView[] {
   const rows = db
-    .prepare('SELECT * FROM annotations WHERE question_id = ? ORDER BY id')
-    .all(questionId) as AnnotationRow[];
+    .prepare('SELECT * FROM annotations WHERE user_id = ? AND question_id = ? ORDER BY id')
+    .all(uid(), questionId) as AnnotationRow[];
   return rows.map(serializeAnnotation);
 }
 
@@ -111,10 +112,10 @@ export function createAnnotation(
   const at = nowIso();
   const info = db
     .prepare(
-      `INSERT INTO annotations (question_id, source, block_id, start_offset, end_offset, quote, color, note,
+      `INSERT INTO annotations (user_id, question_id, source, block_id, start_offset, end_offset, quote, color, note,
        content_type, role, roles, reason, priority, learn_mode, layer, author,
        study_requirement, tags, analysis_version, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'editor', ?, ?, ?, 'active', ?, ?)`,
+       VALUES (${uid()}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'editor', ?, ?, ?, 'active', ?, ?)`,
     )
     .run(
       questionId,
@@ -139,7 +140,7 @@ export function createAnnotation(
       at,
     );
   return serializeAnnotation(
-    db.prepare('SELECT * FROM annotations WHERE id = ?').get(info.lastInsertRowid) as AnnotationRow,
+    db.prepare('SELECT * FROM annotations WHERE id = ? AND user_id = ?').get(info.lastInsertRowid, uid()) as AnnotationRow,
   );
 }
 
@@ -165,7 +166,9 @@ export function updateAnnotation(
     blockId?: string;
   },
 ): AnnotationView {
-  const row = db.prepare('SELECT * FROM annotations WHERE id = ?').get(id) as AnnotationRow | undefined;
+  const row = db.prepare('SELECT * FROM annotations WHERE id = ? AND user_id = ?').get(id, uid()) as
+    | AnnotationRow
+    | undefined;
   if (!row) throw notFound('标注不存在');
   const source = input.source ?? (row.source as AnalysisSource);
   const blockId = input.blockId ?? row.block_id;
@@ -196,7 +199,7 @@ export function updateAnnotation(
     `UPDATE annotations SET source=?, block_id=?, start_offset=?, end_offset=?, quote=?, color=?, note=?,
       content_type=?, role=?, roles=?, reason=?, priority=?, learn_mode=?, layer=?,
       study_requirement=?, tags=?, analysis_version=?, status=?, orphan_reason=?, updated_at=?
-      WHERE id=?`,
+      WHERE id=? AND user_id=${uid()}`,
   ).run(
     source,
     blockId,
@@ -222,11 +225,13 @@ export function updateAnnotation(
     nowIso(),
     id,
   );
-  return serializeAnnotation(db.prepare('SELECT * FROM annotations WHERE id = ?').get(id) as AnnotationRow);
+  return serializeAnnotation(
+    db.prepare('SELECT * FROM annotations WHERE id = ? AND user_id = ?').get(id, uid()) as AnnotationRow,
+  );
 }
 
 export function deleteAnnotation(db: DB, id: number): void {
-  const info = db.prepare('DELETE FROM annotations WHERE id = ?').run(id);
+  const info = db.prepare('DELETE FROM annotations WHERE id = ? AND user_id = ?').run(id, uid());
   if (info.changes === 0) throw notFound('标注不存在');
 }
 
@@ -238,12 +243,22 @@ export function reanchorAnnotations(
   oldText: string,
   newText: string,
   newVersion: number,
+  /**
+   * 谁能被重锚定：
+   * - 题干/默认解析是所有用户共用的内容，改了要重锚所有人的标注 → 传 null
+   * - 个人解析只影响自己的标注 → 默认按当前用户
+   */
+  userId: number | null = uid(),
 ): { kept: number; moved: number; orphaned: number } {
   const oldBlocks = blocksOf(oldText);
   const newBlocks = blocksOf(newText);
-  const rows = db
-    .prepare('SELECT * FROM annotations WHERE question_id = ? AND source = ?')
-    .all(questionId, source) as AnnotationRow[];
+  const rows = (
+    userId === null
+      ? db.prepare('SELECT * FROM annotations WHERE question_id = ? AND source = ?').all(questionId, source)
+      : db
+          .prepare('SELECT * FROM annotations WHERE user_id = ? AND question_id = ? AND source = ?')
+          .all(userId, questionId, source)
+  ) as AnnotationRow[];
   let kept = 0;
   let moved = 0;
   let orphaned = 0;
@@ -279,8 +294,9 @@ export function reanchorAnnotations(
     if (newBlock !== undefined && newBlock.slice(row.start_offset, row.end_offset) === row.quote) {
       kept++;
       db.prepare(
-        "UPDATE annotations SET analysis_version=?, status='active', orphan_reason=NULL, updated_at=? WHERE id=?",
-      ).run(newVersion, nowIso(), row.id);
+        `UPDATE annotations SET analysis_version=?, status='active', orphan_reason=NULL, updated_at=?
+         WHERE id=?${userId === null ? '' : ' AND user_id = ?'}`,
+      ).run(...(userId === null ? [newVersion, nowIso(), row.id] : [newVersion, nowIso(), row.id, userId]));
       continue;
     }
     const found = findInBlocks(row.quote, preferredOffset);
@@ -288,12 +304,12 @@ export function reanchorAnnotations(
       moved++;
       db.prepare(
         `UPDATE annotations SET block_id=?, start_offset=?, end_offset=?, analysis_version=?, status='active',
-         orphan_reason=NULL, updated_at=? WHERE id=?`,
+         orphan_reason=NULL, updated_at=? WHERE id=?${userId === null ? '' : ` AND user_id=${userId}`}`,
       ).run(found.blockId, found.start, found.start + row.quote.length, newVersion, nowIso(), row.id);
     } else {
       orphaned++;
       db.prepare(
-        `UPDATE annotations SET status='orphan', orphan_reason=?, updated_at=? WHERE id=?`,
+        `UPDATE annotations SET status='orphan', orphan_reason=?, updated_at=? WHERE id=?${userId === null ? '' : ` AND user_id=${userId}`}`,
       ).run('解析内容已修改，原文片段无法匹配，请重新标注', nowIso(), row.id);
     }
   }
@@ -301,14 +317,18 @@ export function reanchorAnnotations(
 }
 
 export function refreshOrphanedComment(db: DB, id: number): AnnotationView {
-  const row = db.prepare('SELECT * FROM annotations WHERE id = ?').get(id) as AnnotationRow | undefined;
+  const row = db.prepare('SELECT * FROM annotations WHERE id = ? AND user_id = ?').get(id, uid()) as
+    | AnnotationRow
+    | undefined;
   if (!row) throw notFound('标注不存在');
   const texts = questionTexts(db, row.question_id);
   const block = blocksOf(texts[row.source as AnalysisSource].text)[Number(row.block_id.replace(/^p/, ''))];
   if (block !== undefined && block.slice(row.start_offset, row.end_offset) === row.quote) {
     db.prepare(
-      "UPDATE annotations SET status='active', orphan_reason=NULL, updated_at=? WHERE id=?",
-    ).run(nowIso(), id);
+      "UPDATE annotations SET status='active', orphan_reason=NULL, updated_at=? WHERE id=? AND user_id=?",
+    ).run(nowIso(), id, uid());
   }
-  return serializeAnnotation(db.prepare('SELECT * FROM annotations WHERE id = ?').get(id) as AnnotationRow);
+  return serializeAnnotation(
+    db.prepare('SELECT * FROM annotations WHERE id = ? AND user_id = ?').get(id, uid()) as AnnotationRow,
+  );
 }

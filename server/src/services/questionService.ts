@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest, notFound, parseJson } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 import type { OptionSnapshot, QuestionSnapshot } from '../types.js';
 import { listAnnotations, reanchorAnnotations } from './annotationService.js';
 
@@ -278,10 +279,10 @@ export function updateQuestion(db: DB, id: number, input: Partial<QuestionInput>
     writeVersion(db, id, nextVersion, input.reason ?? 'edit');
 
     if (newStem !== old.stem) {
-      reanchorAnnotations(db, id, 'stem', old.stem, newStem, 0);
+      reanchorAnnotations(db, id, 'stem', old.stem, newStem, 0, null);
     }
     if (newDefaultAnalysis !== old.default_analysis) {
-      reanchorAnnotations(db, id, 'default', old.default_analysis, newDefaultAnalysis, newDefaultVersion);
+      reanchorAnnotations(db, id, 'default', old.default_analysis, newDefaultAnalysis, newDefaultVersion, null);
     }
     return nextVersion;
   })();
@@ -309,8 +310,11 @@ export function getQuestionAdmin(db: DB, id: number) {
     )
     .all(id);
   const personal = db
-    .prepare('SELECT content, version, updated_at FROM question_personal_analysis WHERE question_id = ?')
-    .get(id) as { content: string; version: number; updated_at: string } | undefined;
+    .prepare('SELECT content, version, updated_at FROM question_personal_analysis WHERE user_id = ? AND question_id = ?')
+    .get(uid(), id) as { content: string; version: number; updated_at: string } | undefined;
+  const favorite = !!db
+    .prepare('SELECT 1 AS favorite FROM question_favorites WHERE user_id = ? AND question_id = ?')
+    .get(uid(), id);
   const versions = db
     .prepare('SELECT id, version, reason, created_at, snapshot FROM question_versions WHERE question_id = ? ORDER BY version DESC')
     .all(id) as { id: number; version: number; reason: string; created_at: string; snapshot: string }[];
@@ -352,7 +356,7 @@ export function getQuestionAdmin(db: DB, id: number) {
     blankCount: Number(q.blank_count ?? 0),
     blankAnswer: parseBlankAnswer(parseJson<unknown>(q.blank_answer as string, [])),
     tags: parseJson<string[]>(q.tags as string, []),
-    favorite: !!q.favorite,
+    favorite,
     allow_option_shuffle: !!q.allow_option_shuffle,
     paper: {
       id: paper.id,
@@ -392,14 +396,14 @@ export function savePersonalAnalysis(db: DB, questionId: number, content: string
       | undefined;
     if (!q) throw notFound('题目不存在');
     const existing = db
-      .prepare('SELECT content, version FROM question_personal_analysis WHERE question_id = ?')
-      .get(questionId) as { content: string; version: number } | undefined;
+      .prepare('SELECT content, version FROM question_personal_analysis WHERE user_id = ? AND question_id = ?')
+      .get(uid(), questionId) as { content: string; version: number } | undefined;
     const oldText = existing?.content ?? '';
     const version = (existing?.version ?? 0) + 1;
     const at = nowIso();
     db.prepare(
-      `INSERT INTO question_personal_analysis (question_id, content, version, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(question_id) DO UPDATE SET content=excluded.content, version=excluded.version, updated_at=excluded.updated_at`,
+      `INSERT INTO question_personal_analysis (user_id, question_id, content, version, updated_at) VALUES (${uid()}, ?, ?, ?, ?)
+       ON CONFLICT(user_id, question_id) DO UPDATE SET content=excluded.content, version=excluded.version, updated_at=excluded.updated_at`,
     ).run(questionId, content, version, at);
     db.prepare(
       'INSERT INTO analysis_edits (question_id, content, version, action, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -412,12 +416,15 @@ export function savePersonalAnalysis(db: DB, questionId: number, content: string
 export function restoreDefaultAnalysis(db: DB, questionId: number) {
   return db.transaction(() => {
     const existing = db
-      .prepare('SELECT content, version FROM question_personal_analysis WHERE question_id = ?')
-      .get(questionId) as { content: string; version: number } | undefined;
+      .prepare('SELECT content, version FROM question_personal_analysis WHERE user_id = ? AND question_id = ?')
+      .get(uid(), questionId) as { content: string; version: number } | undefined;
     if (!existing) return { restored: false };
     const version = existing.version + 1;
     const at = nowIso();
-    db.prepare('DELETE FROM question_personal_analysis WHERE question_id = ?').run(questionId);
+    db.prepare('DELETE FROM question_personal_analysis WHERE user_id = ? AND question_id = ?').run(
+      uid(),
+      questionId,
+    );
     db.prepare(
       "INSERT INTO analysis_edits (question_id, content, version, action, created_at) VALUES (?, '', ?, 'restore_default', ?)",
     ).run(questionId, version, at);

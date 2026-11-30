@@ -728,6 +728,177 @@ CREATE UNIQUE INDEX idx_shows_position ON study_session_shows(session_id, positi
       replayCardReviews(db);
     },
   },
+  {
+    version: 16,
+    name: 'multi-user',
+    sql: `
+-- 账号：只能手动建（CLI），没有注册；password_hash 为 scrypt$N$r$p$salt$hash
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+
+-- 会话：只存 token 的 sha256，cookie 里才是明文
+CREATE TABLE auth_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  user_agent TEXT,
+  ip TEXT
+);
+CREATE INDEX idx_auth_sessions_user ON auth_sessions(user_id);
+
+-- 1 号账号：先占位（密码锁定），启动时由 bootstrap 设成环境变量密码或随机密码
+INSERT INTO users (id, username, display_name, password_hash, role, created_at)
+VALUES (1, 'admin', '管理员', '!', 'admin', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+
+-- ── 用户数据加 user_id：老数据全归 1 号账号 ───────────────────────
+-- ADD COLUMN 带 REFERENCES 时默认值必须为 NULL，所以先可空再加，非空由应用层保证
+ALTER TABLE practice_sessions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE practice_sessions SET user_id = 1;
+CREATE INDEX idx_sessions_user ON practice_sessions(user_id, id);
+-- 练习编号改成按人递增（sequence_scope 带上用户前缀，UNIQUE 约束自然按人分）
+UPDATE practice_sessions SET sequence_scope = 'u' || user_id || ':' || sequence_scope;
+
+ALTER TABLE question_attempts ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE question_attempts SET user_id = 1;
+CREATE INDEX idx_attempts_user_question ON question_attempts(user_id, question_id);
+
+ALTER TABLE card_reviews ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE card_reviews SET user_id = 1;
+CREATE INDEX idx_reviews_user_card ON card_reviews(user_id, card_id);
+
+ALTER TABLE card_attempts ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE card_attempts SET user_id = 1;
+CREATE INDEX idx_attempt_card_user ON card_attempts(user_id, card_id, answered_at);
+
+ALTER TABLE study_rounds ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE study_rounds SET user_id = 1;
+DROP INDEX idx_round_open;
+CREATE UNIQUE INDEX idx_round_open ON study_rounds(user_id, scope_key, mode)
+  WHERE completed_at IS NULL AND invalidated_at IS NULL;
+
+ALTER TABLE annotations ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE annotations SET user_id = 1;
+CREATE INDEX idx_annotations_user ON annotations(user_id, question_id);
+
+ALTER TABLE self_assessments ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+UPDATE self_assessments SET user_id = 1;
+CREATE INDEX idx_self_user ON self_assessments(user_id, question_id);
+
+-- 下面六张表的主键里带内容 id（card_id / question_id / key），不重建就没法按人分开
+CREATE TABLE card_progress_new (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  level INTEGER NOT NULL DEFAULT 0,
+  due_at TEXT,
+  due_day TEXT,
+  last_rating TEXT CHECK(last_rating IN ('again','hard','good')),
+  last_rated_at TEXT,
+  last_success_day TEXT,
+  look_day TEXT,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  reps INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, card_id)
+);
+INSERT INTO card_progress_new (user_id, card_id, level, due_at, due_day, last_rating, last_rated_at,
+  last_success_day, look_day, lapses, reps, updated_at)
+SELECT 1, card_id, level, due_at, due_day, last_rating, last_rated_at,
+  last_success_day, look_day, lapses, reps, updated_at FROM card_progress;
+DROP TABLE card_progress;
+ALTER TABLE card_progress_new RENAME TO card_progress;
+CREATE INDEX idx_card_progress_due ON card_progress(user_id, due_at);
+CREATE INDEX idx_card_progress_day ON card_progress(user_id, due_day);
+
+CREATE TABLE question_marks_new (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  level TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, question_id)
+);
+INSERT INTO question_marks_new (user_id, question_id, level, updated_at)
+SELECT 1, question_id, level, updated_at FROM question_marks;
+DROP TABLE question_marks;
+ALTER TABLE question_marks_new RENAME TO question_marks;
+
+CREATE TABLE mistake_notes_new (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, question_id)
+);
+INSERT INTO mistake_notes_new (user_id, question_id, content, updated_at)
+SELECT 1, question_id, content, updated_at FROM mistake_notes;
+DROP TABLE mistake_notes;
+ALTER TABLE mistake_notes_new RENAME TO mistake_notes;
+
+CREATE TABLE mistake_archives_new (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  archived_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, question_id)
+);
+INSERT INTO mistake_archives_new (user_id, question_id, archived_at)
+SELECT 1, question_id, archived_at FROM mistake_archives;
+DROP TABLE mistake_archives;
+ALTER TABLE mistake_archives_new RENAME TO mistake_archives;
+
+CREATE TABLE question_personal_analysis_new (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, question_id)
+);
+INSERT INTO question_personal_analysis_new (user_id, question_id, content, version, updated_at)
+SELECT 1, question_id, content, version, updated_at FROM question_personal_analysis;
+DROP TABLE question_personal_analysis;
+ALTER TABLE question_personal_analysis_new RENAME TO question_personal_analysis;
+
+-- 设置也按人存：梯子、时区这些是个人偏好
+CREATE TABLE settings_new (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
+INSERT INTO settings_new (user_id, key, value, updated_at)
+SELECT 1, key, value, updated_at FROM settings;
+DROP TABLE settings;
+ALTER TABLE settings_new RENAME TO settings;
+
+-- 收藏原本是 questions.favorite / cards.favorite 两个字段，多人用必须拆成每人一张表
+CREATE TABLE question_favorites (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, question_id)
+);
+INSERT INTO question_favorites (user_id, question_id, created_at)
+SELECT 1, id, strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM questions WHERE favorite = 1;
+CREATE TABLE card_favorites (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, card_id)
+);
+INSERT INTO card_favorites (user_id, card_id, created_at)
+SELECT 1, id, strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM cards WHERE favorite = 1;
+`,
+  },
 ];
 
 export const LATEST_VERSION = migrations.reduce((max, m) => Math.max(max, m.version), 0);

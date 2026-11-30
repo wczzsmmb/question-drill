@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 
 export type HeaderMode = 'date' | 'countdown' | 'custom';
 
@@ -61,8 +62,12 @@ function isValidHeaderTarget(value: string): boolean {
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
 }
 
-export function getSettings(db: DB): AppSettings {
-  const rows = db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
+/** 设置是按人存的：字号、梯子、倒计时这些每个人可以不一样 */
+export function getSettings(db: DB, userId = uid()): AppSettings {
+  const rows = db.prepare('SELECT key, value FROM settings WHERE user_id = ?').all(userId) as {
+    key: string;
+    value: string;
+  }[];
   const map = new Map(rows.map((r) => [r.key, r.value]));
   const merged: AppSettings = { ...DEFAULT_SETTINGS, reviewIntervals: { ...DEFAULT_SETTINGS.reviewIntervals } };
   for (const [key, raw] of map) {
@@ -82,8 +87,8 @@ export function getSettings(db: DB): AppSettings {
   return merged;
 }
 
-export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings {
-  const current = getSettings(db);
+export function updateSettings(db: DB, patch: Partial<AppSettings>, userId = uid()): AppSettings {
+  const current = getSettings(db, userId);
   const next: AppSettings = {
     ...current,
     ...patch,
@@ -131,10 +136,11 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
   next.headerTarget = headerTarget;
   const at = nowIso();
   const stmt = db.prepare(
-    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
+    `INSERT INTO settings (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
   );
   for (const key of Object.keys(next) as (keyof AppSettings)[]) {
-    stmt.run(key, JSON.stringify(next[key]), at);
+    stmt.run(userId, key, JSON.stringify(next[key]), at);
   }
   return next;
 }

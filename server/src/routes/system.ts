@@ -1,6 +1,6 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { badRequest } from '../lib/http.js';
+import { badRequest, forbidden } from '../lib/http.js';
 import { getSettings, updateSettings, type AppSettings } from '../services/settingsService.js';
 import { overview } from '../services/statsService.js';
 import { createBackup, deleteBackup, listBackups, restoreBackup } from '../services/backupService.js';
@@ -61,15 +61,25 @@ export function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     };
   });
 
-  app.get('/backups', async () => listBackups(ctx.holder));
+  /** 备份里装着所有人的数据，只有管理员能看、能建、能删、能恢复 */
+  const requireAdmin = (req: FastifyRequest) => {
+    if (req.user?.role !== 'admin') throw forbidden('只有管理员能操作备份');
+  };
+
+  app.get('/backups', async (req) => {
+    requireAdmin(req);
+    return listBackups(ctx.holder);
+  });
 
   app.post('/backups', async (req) => {
+    requireAdmin(req);
     const body = (req.body ?? {}) as { note?: string };
     const manifest = await createBackup(ctx.holder, ctx.attachmentsDir, 'backup', body.note);
     return manifest;
   });
 
   app.post('/backups/:name/restore', async (req) => {
+    requireAdmin(req);
     const name = (req.params as { name: string }).name;
     const body = (req.body ?? {}) as { confirm?: boolean };
     if (!body.confirm) throw badRequest('恢复备份需要明确确认');
@@ -77,6 +87,7 @@ export function systemRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.delete('/backups/:name', async (req) => {
+    requireAdmin(req);
     const name = (req.params as { name: string }).name;
     await deleteBackup(ctx.holder, name);
     return { ok: true };

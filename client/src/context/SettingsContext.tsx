@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
+import { invalidateCache } from '../api/cache';
 import { setSoundEnabled } from '../lib/sfx';
 import type { AppSettings } from '../types';
 
@@ -151,6 +152,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void reload();
+  }, [reload]);
+
+  // 换账号后设置也得跟着换（每个人的字号、梯子都是自己的）
+  useEffect(() => {
+    const onAuthChanged = () => {
+      invalidateCache();
+      void reload();
+    };
+    window.addEventListener('kaoyan:auth-changed', onAuthChanged);
+    return () => window.removeEventListener('kaoyan:auth-changed', onAuthChanged);
   }, [reload]);
 
   const persist = useCallback(async (next: AppSettings) => {

@@ -151,3 +151,10 @@ export const CARD_TYPE_LABELS: Record<string, string> = {
   compare: '易混对比卡',
   trap: '易错选项卡',
 };
+
+// 鉴权钩子挂在每个请求上，路由里直接读 req.user
+declare module 'fastify' {
+  interface FastifyRequest {
+    user?: import('./services/authService.js').PublicUser;
+  }
+}

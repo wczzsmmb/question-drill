@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { badRequest } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 import {
   abandonSession,
   completeSession,
@@ -296,16 +297,18 @@ export function practiceRoutes(app: FastifyInstance, ctx: AppContext) {
     const inProgress = listRecords(db(), { status: 'in_progress', pageSize: 5 });
     const recent = recentActivity(db(), 5);
     const dueCards = cardStats(db()).due;
-    const sessionCount = (db().prepare('SELECT COUNT(*) AS n FROM practice_sessions').get() as { n: number }).n;
+    const sessionCount = (db().prepare('SELECT COUNT(*) AS n FROM practice_sessions WHERE user_id = ?').get(uid()) as {
+      n: number;
+    }).n;
     const mistakes = listMistakes(db(), { pageSize: 1 });
     const mistakeStats = getMistakeStats(db(), {});
     const sessionRows = db()
       .prepare(
         `SELECT paper_id, kind, status, COUNT(*) AS n,
-          (SELECT score FROM practice_sessions x WHERE x.paper_id = practice_sessions.paper_id AND x.kind='full' AND x.status='completed' ORDER BY x.sequence_number DESC LIMIT 1) AS last_score,
-          (SELECT max_score FROM practice_sessions x WHERE x.paper_id = practice_sessions.paper_id AND x.kind='full' AND x.status='completed' ORDER BY x.sequence_number DESC LIMIT 1) AS last_max,
-          (SELECT sequence_number FROM practice_sessions x WHERE x.paper_id = practice_sessions.paper_id AND x.kind='full' AND x.status='completed' ORDER BY x.sequence_number DESC LIMIT 1) AS last_seq
-         FROM practice_sessions WHERE paper_id IS NOT NULL GROUP BY paper_id, kind, status`,
+          (SELECT score FROM practice_sessions x WHERE x.user_id = ${uid()} AND x.paper_id = practice_sessions.paper_id AND x.kind='full' AND x.status='completed' ORDER BY x.sequence_number DESC LIMIT 1) AS last_score,
+          (SELECT max_score FROM practice_sessions x WHERE x.user_id = ${uid()} AND x.paper_id = practice_sessions.paper_id AND x.kind='full' AND x.status='completed' ORDER BY x.sequence_number DESC LIMIT 1) AS last_max,
+          (SELECT sequence_number FROM practice_sessions x WHERE x.user_id = ${uid()} AND x.paper_id = practice_sessions.paper_id AND x.kind='full' AND x.status='completed' ORDER BY x.sequence_number DESC LIMIT 1) AS last_seq
+         FROM practice_sessions WHERE user_id = ${uid()} AND paper_id IS NOT NULL GROUP BY paper_id, kind, status`,
       )
       .all() as { paper_id: number; kind: string; status: string; n: number; last_score: number | null; last_max: number | null; last_seq: number | null }[];
     const copies = papers.map((p) => {

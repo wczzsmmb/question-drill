@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { notFound, parseJson } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 import type { SelfLevel } from '../types.js';
 
 export interface MistakeFilter {
@@ -36,7 +37,7 @@ function attemptScope(filter: MistakeFilter): { sql: string; params: unknown[] }
     cond.push('a.session_id = ?');
     params.push(filter.sessionId);
   }
-  return { sql: cond.length ? `WHERE ${cond.join(' AND ')}` : '', params };
+  return { sql: cond.length ? ` AND ${cond.join(' AND ')}` : '', params };
 }
 
 function buildWhere(filter: MistakeFilter): { where: string; params: unknown[] } {
@@ -73,7 +74,8 @@ function buildWhere(filter: MistakeFilter): { where: string; params: unknown[] }
     cond.push('agg.wrong_count >= ?');
     params.push(filter.minErrors);
   }
-  if (filter.favorite) cond.push('q.favorite = 1');
+  if (filter.favorite)
+    cond.push(`EXISTS (SELECT 1 FROM question_favorites f WHERE f.user_id = ${uid()} AND f.question_id = q.id)`);
   if (filter.search?.trim()) {
     cond.push('(q.stem LIKE ? OR p.full_name LIKE ?)');
     const like = `%${filter.search.trim()}%`;
@@ -90,17 +92,17 @@ function buildWhere(filter: MistakeFilter): { where: string; params: unknown[] }
 function baseCte(scopeSql: string, sessionId?: number): { sql: string; params: number[] } {
   const assessmentSql = sessionId
     ? `SELECT sa.question_id, sa.level, sa.created_at, sa.id AS rid FROM self_assessments sa
-        JOIN (SELECT session_question_id, MAX(id) AS mid FROM self_assessments WHERE session_id = ? GROUP BY session_question_id) latest
+        JOIN (SELECT session_question_id, MAX(id) AS mid FROM self_assessments WHERE session_id = ? AND user_id = ${uid()} GROUP BY session_question_id) latest
           ON latest.mid = sa.id`
     : `SELECT sa.question_id, sa.level, sa.created_at, sa.id AS rid FROM self_assessments sa
-        JOIN (SELECT question_id, MAX(id) AS mid FROM self_assessments GROUP BY question_id) latest ON latest.mid = sa.id`;
+        JOIN (SELECT question_id, MAX(id) AS mid FROM self_assessments WHERE user_id = ${uid()} GROUP BY question_id) latest ON latest.mid = sa.id`;
   // 标记表（试题详情页直接改的自评）优先于练习里的自评
   const selfSql = `self AS (
         SELECT question_id, level, created_at FROM (
           SELECT question_id, level, created_at,
             ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY src DESC, created_at DESC, rid DESC) AS rn
           FROM (
-            SELECT question_id, level, updated_at AS created_at, 1 AS src, 0 AS rid FROM question_marks
+            SELECT question_id, level, updated_at AS created_at, 1 AS src, 0 AS rid FROM question_marks WHERE user_id = ${uid()}
             UNION ALL
             SELECT question_id, level, created_at, 0 AS src, rid FROM (${assessmentSql})
           )
@@ -116,13 +118,13 @@ WITH agg AS (
     SUM(CASE WHEN a.result = 'correct' THEN 1 ELSE 0 END) AS correct_count,
     MAX(a.answered_at) AS last_attempt_at,
     MAX(CASE WHEN a.result = 'wrong' THEN a.answered_at END) AS last_wrong_at
-  FROM question_attempts a ${scopeSql}
+  FROM question_attempts a WHERE a.user_id = ${uid()}${scopeSql}
   GROUP BY a.question_id
 ),
 ${selfSql},
 glw AS (
   SELECT a.question_id, MAX(a.answered_at) AS last_wrong_at FROM question_attempts a
-  WHERE a.result = 'wrong' GROUP BY a.question_id
+  WHERE a.result = 'wrong' AND a.user_id = ${uid()} GROUP BY a.question_id
 )
 `,
     params: sessionId ? [sessionId] : [],
@@ -140,8 +142,8 @@ export function listMistakes(db: DB, filter: MistakeFilter) {
     JOIN papers p ON p.id = q.paper_id
     JOIN collections c ON c.id = p.collection_id
     LEFT JOIN self ON self.question_id = q.id
-    LEFT JOIN mistake_notes mn ON mn.question_id = q.id
-    LEFT JOIN mistake_archives ma ON ma.question_id = q.id
+    LEFT JOIN mistake_notes mn ON mn.user_id = ${uid()} AND mn.question_id = q.id
+    LEFT JOIN mistake_archives ma ON ma.user_id = ${uid()} AND ma.question_id = q.id
     LEFT JOIN glw ON glw.question_id = q.id
   `;
   const cte = baseCte(scope.sql, filter.sessionId);
@@ -179,8 +181,8 @@ export function selectMistakeQuestionIds(db: DB, filter: MistakeFilter): number[
        JOIN questions q ON q.id = agg.question_id
        JOIN papers p ON p.id = q.paper_id
        LEFT JOIN self ON self.question_id = q.id
-       LEFT JOIN mistake_notes mn ON mn.question_id = q.id
-       LEFT JOIN mistake_archives ma ON ma.question_id = q.id
+       LEFT JOIN mistake_notes mn ON mn.user_id = ${uid()} AND mn.question_id = q.id
+       LEFT JOIN mistake_archives ma ON ma.user_id = ${uid()} AND ma.question_id = q.id
        LEFT JOIN glw ON glw.question_id = q.id
        WHERE ${where}
        ORDER BY agg.wrong_count DESC, agg.last_wrong_at DESC`,
@@ -229,7 +231,8 @@ export function listQuestions(db: DB, filter: MistakeFilter & { wrongOnly?: bool
     const like = `%${filter.search.trim()}%`;
     params.push(like, like);
   }
-  if (filter.favorite) cond.push('q.favorite = 1');
+  if (filter.favorite)
+    cond.push(`EXISTS (SELECT 1 FROM question_favorites f WHERE f.user_id = ${uid()} AND f.question_id = q.id)`);
   if (!filter.includeArchived) {
     cond.push('(ma.question_id IS NULL OR (glw.last_wrong_at IS NOT NULL AND glw.last_wrong_at > ma.archived_at))');
   }
@@ -242,8 +245,8 @@ export function listQuestions(db: DB, filter: MistakeFilter & { wrongOnly?: bool
     JOIN collections c ON c.id = p.collection_id
     LEFT JOIN agg ON agg.question_id = q.id
     LEFT JOIN self ON self.question_id = q.id
-    LEFT JOIN mistake_notes mn ON mn.question_id = q.id
-    LEFT JOIN mistake_archives ma ON ma.question_id = q.id
+    LEFT JOIN mistake_notes mn ON mn.user_id = ${uid()} AND mn.question_id = q.id
+    LEFT JOIN mistake_archives ma ON ma.user_id = ${uid()} AND ma.question_id = q.id
     LEFT JOIN glw ON glw.question_id = q.id
   `;
   const total = (
@@ -254,7 +257,8 @@ export function listQuestions(db: DB, filter: MistakeFilter & { wrongOnly?: bool
   const rows = db
     .prepare(
       `${cte.sql}
-       SELECT q.id AS question_id, q.stem, q.image_url, q.number, q.type, q.score, q.favorite,
+       SELECT q.id AS question_id, q.stem, q.image_url, q.number, q.type, q.score,
+         CASE WHEN EXISTS (SELECT 1 FROM question_favorites f WHERE f.user_id = ${uid()} AND f.question_id = q.id) THEN 1 ELSE 0 END AS favorite,
          p.id AS paper_id, p.full_name AS paper_name, p.collection_id, c.name AS collection_name,
          COALESCE(agg.attempt_count, 0) AS attempt_count,
          COALESCE(agg.wrong_count, 0) AS wrong_count,
@@ -278,8 +282,8 @@ function enrichMistake(db: DB, r: Record<string, unknown>) {
     .prepare(
       `SELECT a.session_id AS sessionId, a.question_version_id, a.answer, a.correct, a.result, a.missed, a.extra,
         a.answered_at AS answeredAt, s.title AS sessionTitle, s.kind AS sessionKind, s.sequence_number AS sessionSequence
-       FROM question_attempts a JOIN practice_sessions s ON s.id = a.session_id
-       WHERE a.question_id = ? ORDER BY a.answered_at DESC, a.id DESC LIMIT 1`,
+       FROM question_attempts a JOIN practice_sessions s ON s.id = a.session_id AND s.user_id = ${uid()}
+       WHERE a.user_id = ${uid()} AND a.question_id = ? ORDER BY a.answered_at DESC, a.id DESC LIMIT 1`,
     )
     .get(questionId) as Record<string, unknown> | undefined;
   const optionRows = db
@@ -342,7 +346,9 @@ function enrichMistake(db: DB, r: Record<string, unknown>) {
 export function questionHistory(db: DB, questionId: number) {
   const question = db
     .prepare(
-      `SELECT q.id, q.stem, q.number, q.type, q.favorite, p.full_name AS paper_name, p.id AS paper_id
+      `SELECT q.id, q.stem, q.number, q.type,
+         CASE WHEN EXISTS (SELECT 1 FROM question_favorites f WHERE f.user_id = ${uid()} AND f.question_id = q.id) THEN 1 ELSE 0 END AS favorite,
+         p.full_name AS paper_name, p.id AS paper_id
        FROM questions q JOIN papers p ON p.id=q.paper_id WHERE q.id = ?`,
     )
     .get(questionId) as Record<string, unknown> | undefined;
@@ -355,9 +361,9 @@ export function questionHistory(db: DB, questionId: number) {
     .prepare(
       `SELECT a.id, a.question_version_id, a.answer, a.correct, a.result, a.missed, a.extra, a.answered_at,
         s.id AS sessionId, s.title AS sessionTitle, s.kind, s.sequence_number, s.feedback, s.status AS sessionStatus,
-        (SELECT sa.level FROM self_assessments sa WHERE sa.session_question_id = a.session_question_id ORDER BY sa.id DESC LIMIT 1) AS self_level
-       FROM question_attempts a JOIN practice_sessions s ON s.id = a.session_id
-       WHERE a.question_id = ? ORDER BY a.answered_at DESC, a.id DESC`,
+        (SELECT sa.level FROM self_assessments sa WHERE sa.session_question_id = a.session_question_id AND sa.user_id = ${uid()} ORDER BY sa.id DESC LIMIT 1) AS self_level
+       FROM question_attempts a JOIN practice_sessions s ON s.id = a.session_id AND s.user_id = ${uid()}
+       WHERE a.user_id = ${uid()} AND a.question_id = ? ORDER BY a.answered_at DESC, a.id DESC`,
     )
     .all(questionId) as Record<string, unknown>[];
   const labels = (ids: unknown) =>
@@ -377,10 +383,10 @@ export function questionHistory(db: DB, questionId: number) {
     }
     return parseJson<number[]>(ids as string, []).map((id) => map!.get(id) ?? labelMap.get(id) ?? String(id));
   };
-  const note = db.prepare('SELECT content FROM mistake_notes WHERE question_id = ?').get(questionId) as
+  const note = db.prepare('SELECT content FROM mistake_notes WHERE user_id = ? AND question_id = ?').get(uid(), questionId) as
     | { content: string }
     | undefined;
-  const archive = db.prepare('SELECT archived_at FROM mistake_archives WHERE question_id = ?').get(questionId) as
+  const archive = db.prepare('SELECT archived_at FROM mistake_archives WHERE user_id = ? AND question_id = ?').get(uid(), questionId) as
     | { archived_at: string }
     | undefined;
   const kps = db
@@ -388,7 +394,7 @@ export function questionHistory(db: DB, questionId: number) {
       'SELECT k.id, k.name, k.category FROM knowledge_points k JOIN question_knowledge qk ON qk.knowledge_point_id=k.id WHERE qk.question_id=? ORDER BY k.name',
     )
     .all(questionId);
-  const mark = db.prepare('SELECT level FROM question_marks WHERE question_id = ?').get(questionId) as
+  const mark = db.prepare('SELECT level FROM question_marks WHERE user_id = ? AND question_id = ?').get(uid(), questionId) as
     | { level: string | null }
     | undefined;
   return {
@@ -424,7 +430,7 @@ export function getMistakeStats(db: DB, filter: MistakeFilter) {
         COUNT(*) AS attempt_count,
         SUM(CASE WHEN a.result='wrong' THEN 1 ELSE 0 END) AS wrong_count,
         SUM(CASE WHEN a.result='unanswered' THEN 1 ELSE 0 END) AS unanswered_count
-       FROM question_attempts a ${scope.sql}`,
+       FROM question_attempts a WHERE a.user_id = ${uid()}${scope.sql}`,
     )
     .get(...scope.params) as Record<string, number>;
   return row;
@@ -434,13 +440,13 @@ export function saveMistakeNote(db: DB, questionId: number, content: string) {
   const q = db.prepare('SELECT id FROM questions WHERE id = ?').get(questionId);
   if (!q) throw notFound('题目不存在');
   if (!content.trim()) {
-    db.prepare('DELETE FROM mistake_notes WHERE question_id = ?').run(questionId);
+    db.prepare('DELETE FROM mistake_notes WHERE user_id = ? AND question_id = ?').run(uid(), questionId);
     return { content: '' };
   }
   db.prepare(
-    `INSERT INTO mistake_notes (question_id, content, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(question_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at`,
-  ).run(questionId, content, nowIso());
+    `INSERT INTO mistake_notes (user_id, question_id, content, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, question_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at`,
+  ).run(uid(), questionId, content, nowIso());
   return { content };
 }
 
@@ -448,13 +454,13 @@ export function saveQuestionSelfLevel(db: DB, questionId: number, level: SelfLev
   const q = db.prepare('SELECT id FROM questions WHERE id = ?').get(questionId);
   if (!q) throw notFound('题目不存在');
   if (level === null) {
-    db.prepare('DELETE FROM question_marks WHERE question_id = ?').run(questionId);
+    db.prepare('DELETE FROM question_marks WHERE user_id = ? AND question_id = ?').run(uid(), questionId);
     return { level: null };
   }
   db.prepare(
-    `INSERT INTO question_marks (question_id, level, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(question_id) DO UPDATE SET level=excluded.level, updated_at=excluded.updated_at`,
-  ).run(questionId, level, nowIso());
+    `INSERT INTO question_marks (user_id, question_id, level, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, question_id) DO UPDATE SET level=excluded.level, updated_at=excluded.updated_at`,
+  ).run(uid(), questionId, level, nowIso());
   return { level };
 }
 
@@ -463,10 +469,10 @@ export function archiveMistake(db: DB, questionId: number, archived: boolean) {
   if (!q) throw notFound('题目不存在');
   if (archived) {
     db.prepare(
-      'INSERT INTO mistake_archives (question_id, archived_at) VALUES (?, ?) ON CONFLICT(question_id) DO UPDATE SET archived_at=excluded.archived_at',
-    ).run(questionId, nowIso());
+      'INSERT INTO mistake_archives (user_id, question_id, archived_at) VALUES (?, ?, ?) ON CONFLICT(user_id, question_id) DO UPDATE SET archived_at=excluded.archived_at',
+    ).run(uid(), questionId, nowIso());
   } else {
-    db.prepare('DELETE FROM mistake_archives WHERE question_id = ?').run(questionId);
+    db.prepare('DELETE FROM mistake_archives WHERE user_id = ? AND question_id = ?').run(uid(), questionId);
   }
   return { archived };
 }

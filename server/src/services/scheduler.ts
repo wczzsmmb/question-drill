@@ -1,5 +1,6 @@
 import { type DB, nowIso } from '../db/index.js';
 import { badRequest, notFound } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 import { cardWhere, getCard, type CardFilter } from './cardService.js';
 import {
   applyRating,
@@ -113,7 +114,9 @@ function shuffle<T>(items: T[], seed: number): T[] {
 }
 
 function loadRound(db: DB, roundId: number): RoundRow {
-  const row = db.prepare('SELECT * FROM study_rounds WHERE id = ?').get(roundId) as RoundRow | undefined;
+  const row = db.prepare('SELECT * FROM study_rounds WHERE id = ? AND user_id = ?').get(roundId, uid()) as
+    | RoundRow
+    | undefined;
   if (!row) throw notFound('背诵轮次不存在');
   return row;
 }
@@ -165,9 +168,9 @@ function ensureRound(db: DB, scope: StudyScope, now: Date): RoundRow {
   const existing = db
     .prepare(
       `SELECT * FROM study_rounds
-       WHERE scope_key = ? AND mode = ? AND completed_at IS NULL AND invalidated_at IS NULL`,
+       WHERE user_id = ? AND scope_key = ? AND mode = ? AND completed_at IS NULL AND invalidated_at IS NULL`,
     )
-    .get(scopeKey, mode) as RoundRow | undefined;
+    .get(uid(), scopeKey, mode) as RoundRow | undefined;
   if (existing) return existing;
 
   const { sql, params } = cardWhere(scope);
@@ -177,11 +180,11 @@ function ensureRound(db: DB, scope: StudyScope, now: Date): RoundRow {
     ids = (
       db
         .prepare(
-          `SELECT c.id FROM cards c JOIN card_progress p ON p.card_id = c.id
+          `SELECT c.id FROM cards c JOIN card_progress p ON p.user_id = ? AND p.card_id = c.id
            ${sql ? `${sql} AND` : 'WHERE'} p.due_at IS NOT NULL AND p.due_at <= ?
-           ORDER BY COALESCE(p.due_day, '') ASC, c.favorite DESC, COALESCE(p.last_rated_at, '') ASC, c.id ASC`,
+           ORDER BY COALESCE(p.due_day, '') ASC, CASE WHEN EXISTS (SELECT 1 FROM card_favorites f WHERE f.user_id = ${uid()} AND f.card_id = c.id) THEN 0 ELSE 1 END ASC, COALESCE(p.last_rated_at, '') ASC, c.id ASC`,
         )
-        .all(...params, now.toISOString()) as { id: number }[]
+        .all(uid(), ...params, now.toISOString()) as { id: number }[]
     ).map((row) => row.id);
   } else {
     // 首次覆盖按稳定顺序：卡片 id，不依赖任何会随评级变化的排序
@@ -197,10 +200,10 @@ function ensureRound(db: DB, scope: StudyScope, now: Date): RoundRow {
   return db.transaction(() => {
     const info = db
       .prepare(
-        `INSERT INTO study_rounds (scope_key, scope_json, mode, order_mode, seed, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO study_rounds (user_id, scope_key, scope_json, mode, order_mode, seed, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(scopeKey, JSON.stringify(scope), mode, orderMode, seed, now.toISOString());
+      .run(uid(), scopeKey, JSON.stringify(scope), mode, orderMode, seed, now.toISOString());
     const roundId = Number(info.lastInsertRowid);
     const insert = db.prepare(
       'INSERT INTO study_round_members (round_id, card_id, position) VALUES (?, ?, ?)',
@@ -303,9 +306,10 @@ export function nextCard(
       sessionId,
     );
     if (reason === 'round_complete' && counts.total > 0 && counts.covered >= counts.total) {
-      db.prepare('UPDATE study_rounds SET completed_at = ? WHERE id = ? AND completed_at IS NULL').run(
+      db.prepare('UPDATE study_rounds SET completed_at = ? WHERE id = ? AND user_id = ? AND completed_at IS NULL').run(
         now.toISOString(),
         round.id,
+        uid(),
       );
     }
     return { done: true, reason, group: groupState(loadSession(db, sessionId)), round: counts };
@@ -343,12 +347,12 @@ export function nextCard(
           `SELECT m.card_id, m.position, p.due_day, p.look_day
            FROM study_round_members m
            JOIN cards c ON c.id = m.card_id
-           JOIN card_progress p ON p.card_id = m.card_id
+           JOIN card_progress p ON p.user_id = ? AND p.card_id = m.card_id
            WHERE m.round_id = ? AND m.covered_at IS NOT NULL
              AND p.due_at IS NOT NULL AND p.due_at <= ?
-           ORDER BY COALESCE(p.due_day, '') ASC, c.favorite DESC, COALESCE(p.last_rated_at, '') ASC, m.position ASC`,
+           ORDER BY COALESCE(p.due_day, '') ASC, CASE WHEN EXISTS (SELECT 1 FROM card_favorites f WHERE f.user_id = ${uid()} AND f.card_id = c.id) THEN 0 ELSE 1 END ASC, COALESCE(p.last_rated_at, '') ASC, m.position ASC`,
         )
-        .all(round.id, now.toISOString()) as { card_id: number; look_day: string | null }[]
+        .all(uid(), round.id, now.toISOString()) as { card_id: number; look_day: string | null }[]
     ).filter((row) => !shownIds.has(row.card_id) && row.look_day !== today);
 
     const canLookback =
@@ -381,7 +385,7 @@ export function nextCard(
     ).run(sessionId, pick.cardId, position, pick.kind, attemptId, shownAt);
     if (pick.kind === 'lookback') {
       // 当天这张卡的额外回看名额用掉了
-      db.prepare('UPDATE card_progress SET look_day = ? WHERE card_id = ?').run(today, pick.cardId);
+      db.prepare('UPDATE card_progress SET look_day = ? WHERE user_id = ? AND card_id = ?').run(today, uid(), pick.cardId);
     }
   })();
 
@@ -396,7 +400,7 @@ export function nextCard(
 }
 
 function readProgress(db: DB, cardId: number): { state: CardProgressState; exists: boolean } {
-  const row = db.prepare('SELECT * FROM card_progress WHERE card_id = ?').get(cardId) as
+  const row = db.prepare('SELECT * FROM card_progress WHERE user_id = ? AND card_id = ?').get(uid(), cardId) as
     | Record<string, unknown>
     | undefined;
   return { state: progressFromRow(row), exists: !!row };
@@ -404,15 +408,16 @@ function readProgress(db: DB, cardId: number): { state: CardProgressState; exist
 
 function saveProgress(db: DB, cardId: number, state: CardProgressState, at: string): void {
   db.prepare(
-    `INSERT INTO card_progress (card_id, level, due_at, due_day, last_rating, last_rated_at,
+    `INSERT INTO card_progress (user_id, card_id, level, due_at, due_day, last_rating, last_rated_at,
        last_success_day, look_day, lapses, reps, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(card_id) DO UPDATE SET
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, card_id) DO UPDATE SET
        level = excluded.level, due_at = excluded.due_at, due_day = excluded.due_day,
        last_rating = excluded.last_rating, last_rated_at = excluded.last_rated_at,
        last_success_day = excluded.last_success_day, look_day = excluded.look_day,
        lapses = excluded.lapses, reps = excluded.reps, updated_at = excluded.updated_at`,
   ).run(
+    uid(),
     cardId,
     state.level,
     state.dueAt,
@@ -494,8 +499,8 @@ export function submitAttempt(db: DB, input: AttemptInput): AttemptOutcome {
   const existing = (
     roundId === null
       ? db
-          .prepare('SELECT * FROM card_attempts WHERE round_id IS NULL AND attempt_id = ?')
-          .get(attemptId)
+          .prepare('SELECT * FROM card_attempts WHERE user_id = ? AND round_id IS NULL AND attempt_id = ?')
+          .get(uid(), attemptId)
       : db
           .prepare('SELECT * FROM card_attempts WHERE round_id = ? AND attempt_id = ?')
           .get(roundId, attemptId)
@@ -544,10 +549,11 @@ export function submitAttempt(db: DB, input: AttemptInput): AttemptOutcome {
     if (rating !== 'seen') saveProgress(db, input.cardId, after, now.toISOString());
 
     db.prepare(
-      `INSERT INTO card_attempts (round_id, attempt_id, card_id, host, answered_at, graded_at,
+      `INSERT INTO card_attempts (user_id, round_id, attempt_id, card_id, host, answered_at, graded_at,
          effective_rating, revisions, stale, progress_before, progress_after)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).run(
+      uid(),
       roundId,
       attemptId,
       input.cardId,
@@ -566,9 +572,10 @@ export function submitAttempt(db: DB, input: AttemptInput): AttemptOutcome {
       ).run(now.toISOString(), rating, roundId, input.cardId);
       const counts = roundCounts(db, roundId);
       if (counts.total > 0 && counts.covered >= counts.total) {
-        db.prepare('UPDATE study_rounds SET completed_at = ? WHERE id = ? AND completed_at IS NULL').run(
+        db.prepare('UPDATE study_rounds SET completed_at = ? WHERE id = ? AND user_id = ? AND completed_at IS NULL').run(
           now.toISOString(),
           roundId,
+          uid(),
         );
       }
       return {

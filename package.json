@@ -24,7 +24,8 @@
     "pull:db": "bash tools/pull-server-db.sh",
     "icons": "node tools/gen-icons.mjs",
     "import:luoyushui": "npm -w server run import:luoyushui",
-    "parse:luoyushui": "node tools/parse-luoyushui.mjs"
+    "parse:luoyushui": "node tools/parse-luoyushui.mjs",
+    "user": "npm -w server run user"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

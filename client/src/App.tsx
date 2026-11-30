@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { Route, Routes, useLocation, Link } from 'react-router-dom';
 import { OfflineBanner } from './components/Layout';
+import LoginPage from './pages/LoginPage';
+import { useAuth } from './context/AuthContext';
 import { NoticeHost } from './components/Notice';
 import { SettingsHost } from './components/SettingsHost';
 import { lazy, Suspense } from 'react';
@@ -81,6 +83,18 @@ function NotFound() {
 }
 
 export default function App() {
+  const { status } = useAuth();
+
+  // 还没确认登录状态：先别渲染页面，否则每个页面都会先撞一次 401
+  if (status === 'loading') {
+    return (
+      <main className="mx-auto w-full max-w-reading px-4 py-10 sm:px-6">
+        <LoadingState lines={4} />
+      </main>
+    );
+  }
+  if (status === 'out') return <LoginPage />;
+
   return (
     <>
       <ScrollToTop />

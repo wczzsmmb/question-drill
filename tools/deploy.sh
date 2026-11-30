@@ -46,6 +46,8 @@ if [ "$DB_ONLY" = 0 ]; then
   mkdir -p "$STAGE/app/server/dist" "$STAGE/app/client"
   cp -R client/dist "$STAGE/app/client/dist"
   cp server/dist/index.js "$STAGE/app/server/dist/index.js"
+  # 账号管理 CLI（手动建号用，没有注册接口）
+  cp server/dist/user.js "$STAGE/app/server/dist/user.js"
 
   cat > "$STAGE/app/package.json" <<'JSON'
 {

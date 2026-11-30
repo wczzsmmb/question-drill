@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { type DB, nowIso } from '../db/index.js';
 import { HttpError, badRequest, conflict, notFound, parseJson } from '../lib/http.js';
+import { uid } from '../lib/scope.js';
 import { sampleByWeight } from '../lib/weighted-sample.js';
 import type { QuestionSnapshot } from '../types.js';
 import { listAnnotations, type AnnotationView } from './annotationService.js';
@@ -46,7 +47,8 @@ function shuffle<T>(items: T[]): T[] {
 }
 
 function rawSession(db: DB, id: number) {
-  const row = db.prepare('SELECT * FROM practice_sessions WHERE id = ?').get(id) as
+  // 别人的练习 id 一律当不存在
+  const row = db.prepare('SELECT * FROM practice_sessions WHERE id = ? AND user_id = ?').get(id, uid()) as
     | Record<string, unknown>
     | undefined;
   if (!row) throw notFound('练习记录不存在');
@@ -347,24 +349,27 @@ export function createSession(db: DB, input: CreateSessionInput) {
   const at = nowIso();
 
   return db.transaction(() => {
-    const sequence = nextSequence(db, sequenceScope);
+    // 编号按人递增：scope 前缀用户，全局 UNIQUE(sequence_scope, sequence_number) 天然按人分
+    const userScope = `u${uid()}:${sequenceScope}`;
+    const sequence = nextSequence(db, userScope);
     const maxScore = isGraded
       ? loaded.reduce((sum, q) => sum + Number(q.snapshot.score ?? 0), 0)
       : null;
     const info = db
       .prepare(
         `INSERT INTO practice_sessions
-        (paper_id, collection_id, kind, title, sequence_scope, sequence_number, feedback, question_order, option_order,
-         question_type, scope, scope_ref, duration_minutes, status, is_graded, max_score, last_position,
+        (user_id, paper_id, collection_id, kind, title, sequence_scope, sequence_number, feedback, question_order,
+         option_order, question_type, scope, scope_ref, duration_minutes, status, is_graded, max_score, last_position,
          elapsed_ms, last_tick_at, running, started_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, 1, 0, ?, 1, ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, 1, 0, ?, 1, ?, ?)`,
       )
       .run(
+        uid(),
         sessionPaperId,
         collectionId,
         kind,
         title,
-        sequenceScope,
+        userScope,
         sequence,
         input.feedback,
         input.questionOrder,
@@ -530,7 +535,7 @@ function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; la
     }
   }
   if (filter.favorite) {
-    cond.push('q.favorite = 1');
+    cond.push(`EXISTS (SELECT 1 FROM question_favorites f WHERE f.user_id = ${uid()} AND f.question_id = q.id)`);
     parts.push('收藏');
   }
   if (filter.search?.trim()) {
@@ -547,9 +552,9 @@ function roamCondition(filter: RoamFilter): { sql: string; params: unknown[]; la
        SELECT question_id,
          COUNT(*) AS attempts,
          SUM(CASE WHEN result = 'wrong' THEN 1 ELSE 0 END) AS wrong
-       FROM question_attempts GROUP BY question_id
+       FROM question_attempts WHERE user_id = ${uid()} GROUP BY question_id
      ) att ON att.question_id = q.id
-     LEFT JOIN question_marks qm ON qm.question_id = q.id
+     LEFT JOIN question_marks qm ON qm.user_id = ${uid()} AND qm.question_id = q.id
      WHERE ${cond.length ? cond.join(' AND ') : '1 = 1'}`;
 
   const labels = parts.length ? parts.join(' · ') : '全部题库';
@@ -620,10 +625,12 @@ function roamCards(db: DB, poolSql: string, poolParams: unknown[], filter: RoamF
     db
       .prepare(
         `SELECT c.id FROM cards c
-         LEFT JOIN card_progress p ON p.card_id = c.id
+         LEFT JOIN card_progress p ON p.user_id = ${uid()} AND p.card_id = c.id
          WHERE ${cond.join(' AND ')}
          ORDER BY CASE WHEN p.due_at IS NOT NULL AND p.due_at <= ? THEN 0 ELSE 1 END,
-           COALESCE(p.due_day, '9999-12-31') ASC, c.favorite DESC, RANDOM()
+           COALESCE(p.due_day, '9999-12-31') ASC,
+           CASE WHEN EXISTS (SELECT 1 FROM card_favorites f WHERE f.user_id = ${uid()} AND f.card_id = c.id) THEN 0 ELSE 1 END ASC,
+           RANDOM()
          LIMIT ?`,
       )
       .all(...params) as { id: number }[]
@@ -647,16 +654,17 @@ function roamPoolRows(db: DB, poolSql: string, poolParams: unknown[]): RoamPoolR
   return db
     .prepare(
       `SELECT q.id, COALESCE(att.wrong, 0) AS wrong, COALESCE(att.attempts, 0) AS attempts, qm.level AS level,
-         q.favorite AS favorite, q.paper_id AS paper_id, p.collection_id AS collection_id,
+         CASE WHEN EXISTS (SELECT 1 FROM question_favorites f WHERE f.user_id = ${uid()} AND f.question_id = q.id) THEN 1 ELSE 0 END AS favorite,
+         q.paper_id AS paper_id, p.collection_id AS collection_id,
          q.type AS type, q.blank_count AS blank_count
        FROM questions q
        JOIN papers p ON p.id = q.paper_id
        LEFT JOIN (
          SELECT question_id, COUNT(*) AS attempts,
            SUM(CASE WHEN result = 'wrong' THEN 1 ELSE 0 END) AS wrong
-         FROM question_attempts GROUP BY question_id
+         FROM question_attempts WHERE user_id = ${uid()} GROUP BY question_id
        ) att ON att.question_id = q.id
-       LEFT JOIN question_marks qm ON qm.question_id = q.id
+       LEFT JOIN question_marks qm ON qm.user_id = ${uid()} AND qm.question_id = q.id
        WHERE q.id IN (${poolSql})`,
     )
     .all(...poolParams) as RoamPoolRow[];
@@ -926,7 +934,8 @@ export function appendRoamQuestions(db: DB, sessionId: number, count = 33) {
 function cardPracticeView(db: DB, pc: Record<string, unknown>, position: number) {
   const row = db
     .prepare(
-      `SELECT c.id, c.type, c.title, c.front, c.back, c.cloze_text, c.compare, c.trap, c.favorite,
+      `SELECT c.id, c.type, c.title, c.front, c.back, c.cloze_text, c.compare, c.trap,
+        CASE WHEN EXISTS (SELECT 1 FROM card_favorites f WHERE f.user_id = ${uid()} AND f.card_id = c.id) THEN 1 ELSE 0 END AS favorite,
         (SELECT GROUP_CONCAT(k.name, '、') FROM card_knowledge ck JOIN knowledge_points k ON k.id = ck.knowledge_point_id WHERE ck.card_id = c.id) AS kp_names,
         (SELECT q.stem FROM card_questions cq JOIN questions q ON q.id = cq.question_id WHERE cq.card_id = c.id ORDER BY q.id LIMIT 1) AS source_stem
        FROM cards c WHERE c.id = ?`,
@@ -983,9 +992,9 @@ function buildQuestionView(
         .all(pq.id) as { level: string | null; created_at: string }[])
     : [];
   const currentSelf = selfRows.length ? selfRows[selfRows.length - 1].level : null;
-  const favoriteRow = db.prepare('SELECT favorite FROM questions WHERE id = ?').get(pq.question_id) as
-    | { favorite: number }
-    | undefined;
+  const favoriteRow = db
+    .prepare('SELECT 1 AS favorite FROM question_favorites WHERE user_id = ? AND question_id = ?')
+    .get(uid(), pq.question_id) as { favorite: number } | undefined;
 
   const base: Record<string, unknown> = {
     id: pq.id,
@@ -1020,8 +1029,8 @@ function buildQuestionView(
   if (!reveal) return base;
 
   const personal = db
-    .prepare('SELECT content, version FROM question_personal_analysis WHERE question_id = ?')
-    .get(pq.question_id) as { content: string; version: number } | undefined;
+    .prepare('SELECT content, version FROM question_personal_analysis WHERE user_id = ? AND question_id = ?')
+    .get(uid(), pq.question_id) as { content: string; version: number } | undefined;
   const annotations = annotationCache.get(pq.question_id as number) ?? [];
   const kps = db
     .prepare(
@@ -1030,7 +1039,10 @@ function buildQuestionView(
     .all(pq.question_id);
   const correctIds = snapshot.options.filter((o) => o.isCorrect).map((o) => o.id);
   const result = pq.result ?? null;
-  const note = db.prepare('SELECT content FROM mistake_notes WHERE question_id = ?').get(pq.question_id) as
+  const note = db.prepare('SELECT content FROM mistake_notes WHERE user_id = ? AND question_id = ?').get(
+    uid(),
+    pq.question_id,
+  ) as
     | { content: string }
     | undefined;
   const optionAnalysis = db
@@ -1287,9 +1299,10 @@ function insertAttempt(
   const { status, missed, extra } = computeResult(pq.type as string, answer, correct);
   db.prepare(
     `INSERT OR IGNORE INTO question_attempts
-      (session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (user_id, session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
+    uid(),
     session.id,
     pq.id,
     pq.question_id,
@@ -1314,9 +1327,10 @@ function insertBlankAttempt(
 ): void {
   db.prepare(
     `INSERT OR IGNORE INTO question_attempts
-      (session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '[]', '[]', ?)`,
+      (user_id, session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, '[]', '[]', ?)`,
   ).run(
+    uid(),
     session.id,
     pq.id,
     pq.question_id,
@@ -1438,8 +1452,8 @@ function createMissingAttempts(db: DB, session: Record<string, unknown>, psqs: R
     const snapshot = loadSnapshot(db, pq.question_version_id);
     const isBlank = blankSpec(snapshot).count > 0;
     const existing = db
-      .prepare('SELECT id FROM question_attempts WHERE session_id = ? AND question_id = ?')
-      .get(session.id, pq.question_id);
+      .prepare('SELECT id FROM question_attempts WHERE user_id = ? AND session_id = ? AND question_id = ?')
+      .get(uid(), session.id, pq.question_id);
     if (!existing) {
       db.prepare(
         "UPDATE practice_session_questions SET answer='[]', result='unanswered', missed='[]', extra='[]' WHERE id=?",
@@ -1447,9 +1461,10 @@ function createMissingAttempts(db: DB, session: Record<string, unknown>, psqs: R
       const correct = isBlank ? [] : snapshot.options.filter((o) => o.isCorrect).map((o) => o.id);
       db.prepare(
         `INSERT OR IGNORE INTO question_attempts
-          (session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
-         VALUES (?, ?, ?, ?, ?, ?, '[]', ?, 'unanswered', ?, '[]', ?)`,
+          (user_id, session_id, session_question_id, question_id, paper_id, kind, question_version_id, answer, correct, result, missed, extra, answered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, 'unanswered', ?, '[]', ?)`,
       ).run(
+        uid(),
         session.id,
         pq.id,
         pq.question_id,
@@ -1674,8 +1689,8 @@ export function setSelfAssessment(
       throw badRequest('提交本题并显示答案后才能自评');
     }
     db.prepare(
-      'INSERT INTO self_assessments (session_id, session_question_id, question_id, level, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).run(sessionId, pq.id, pq.question_id, level, nowIso());
+      'INSERT INTO self_assessments (user_id, session_id, session_question_id, question_id, level, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(uid(), sessionId, pq.id, pq.question_id, level, nowIso());
     const history = db
       .prepare(
         'SELECT level, created_at FROM self_assessments WHERE session_question_id = ? ORDER BY id ASC',

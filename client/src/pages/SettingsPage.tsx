@@ -12,6 +12,7 @@ import { Switch } from '../components/ui/switch';
 import { Textarea } from '../components/ui/textarea';
 import { ErrorState } from '../components/ui/states';
 import { READING_FONT_LABELS, useSettings, type ReadingFont } from '../context/SettingsContext';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import type { BackupManifest } from '../types';
 import { fmtDateTime } from '../lib/format';
@@ -528,6 +529,8 @@ export function SettingsContent({ compact = false }: { compact?: boolean }) {
           </Row>
         </Group>
 
+        <AccountGroup />
+
         <Group
           title="数据与备份"
           action={
@@ -687,6 +690,87 @@ export default function SettingsPage() {
       <h1 className="mb-3 px-1.5 text-title font-semibold tracking-tight text-foreground">设置</h1>
       <SettingsContent />
     </PageShell>
+  );
+}
+
+/** 账号：显示当前身份、改密码、退出登录（没有注册，账号由管理员手动加） */
+function AccountGroup() {
+  const { user, logout, changePassword } = useAuth();
+  const { show } = useToast();
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [busy, setBusy] = useState(false);
+  if (!user) return null;
+
+  async function submitPassword() {
+    setBusy(true);
+    try {
+      await changePassword(current, next);
+      setPasswordOpen(false);
+      setCurrent('');
+      setNext('');
+      show('密码已修改，其他设备需要重新登录', 'success');
+    } catch (error) {
+      show((error as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Group title="账号">
+        <Row label={user.displayName} hint={user.role === 'admin' ? `${user.username} · 管理员` : user.username}>
+          <span className="text-meta text-muted-foreground">
+            {user.lastLoginAt ? `上次登录 ${fmtDateTime(user.lastLoginAt)}` : '首次登录'}
+          </span>
+        </Row>
+        <Row label="密码" hint="改完其他设备会被踢下线">
+          <Button size="sm" variant="secondary" className="h-8 px-3" onClick={() => setPasswordOpen(true)}>
+            修改密码
+          </Button>
+        </Row>
+        <Row label="退出登录">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-8 px-3"
+            onClick={() => {
+              void logout();
+            }}
+          >
+            退出
+          </Button>
+        </Row>
+      </Group>
+
+      <Modal
+        open={passwordOpen}
+        onClose={() => setPasswordOpen(false)}
+        title="修改密码"
+        footer={
+          <Button
+            className="w-full font-semibold"
+            disabled={busy || current.length === 0 || next.length < 8}
+            onClick={() => void submitPassword()}
+          >
+            {busy ? '保存中…' : '保存'}
+          </Button>
+        }
+      >
+        <div className="space-y-3 pb-1">
+          <label className="block">
+            <span className="mb-1.5 block text-meta text-muted-foreground">当前密码</span>
+            <Input type="password" value={current} onChange={(event) => setCurrent(event.target.value)} className="h-10" />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-meta text-muted-foreground">新密码（至少 8 位）</span>
+            <Input type="password" value={next} onChange={(event) => setNext(event.target.value)} className="h-10" />
+          </label>
+        </div>
+      </Modal>
+    </>
   );
 }
 

@@ -4,12 +4,22 @@ import { config } from './config.js';
 import { DatabaseHolder } from './db/index.js';
 import { seedDemo } from './db/seed.js';
 import { buildApp } from './app.js';
+import { bootstrapAdmin } from './services/authService.js';
 
 fs.mkdirSync(config.dataDir, { recursive: true });
 fs.mkdirSync(config.attachmentsDir, { recursive: true });
 fs.mkdirSync(config.backupsDir, { recursive: true });
 
 const holder = new DatabaseHolder(config.dbPath);
+
+// 1 号账号是迁移时插的占位（密码锁定）：这里按 ADMIN_PASSWORD 设密码，
+// 没给就随机生成并打印一次（只打印这一次，抄下来或者之后用 CLI 重置）
+const bootstrap = bootstrapAdmin(holder.db, process.env.ADMIN_PASSWORD);
+if (bootstrap.created && bootstrap.password) {
+  console.log(`\n[账号] 已创建管理员 admin，初始密码：${bootstrap.password}`);
+  console.log(`[账号] 登录后请在设置页改密码；忘了就用 npm -w server run user -- passwd admin 重置\n`);
+}
+
 if (process.env.SEED_DEMO !== '0') {
   const result = seedDemo(holder.db, {
     attachmentsDir: config.attachmentsDir,
@@ -22,6 +32,7 @@ const app = await buildApp({
   attachmentsDir: config.attachmentsDir,
   clientDist: config.clientDist,
   logger: { level: process.env.LOG_LEVEL ?? 'info' },
+  secureCookies: process.env.COOKIE_SECURE === '1' || config.isProduction,
 });
 
 await app.listen({ port: config.port, host: config.host });

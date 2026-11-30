@@ -5,7 +5,10 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import type { DatabaseHolder } from './db/index.js';
-import { HttpError } from './lib/http.js';
+import { HttpError, unauthorized } from './lib/http.js';
+import { bindUser } from './lib/scope.js';
+import { authRoutes, readSessionCookie } from './routes/auth.js';
+import { resolveSession } from './services/authService.js';
 import { contentRoutes } from './routes/content.js';
 import { practiceRoutes } from './routes/practice.js';
 import { studyRoutes } from './routes/study.js';
@@ -18,7 +21,12 @@ export interface BuildAppOptions {
   attachmentsDir: string;
   clientDist: string;
   logger?: boolean | { level: string };
+  /** HTTPS 部署时给会话 Cookie 加 Secure */
+  secureCookies?: boolean;
 }
+
+/** 不需要登录就能打的接口（登录入口本身） */
+const PUBLIC_ROUTES = new Set(['/api/auth/login']);
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
@@ -28,7 +36,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   await app.register(cors, {
-    origin: true,
+    // 带 Cookie 的跨域必须指名道姓，不能再用 origin: true
+    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()) : false,
+    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });
   await app.register(multipart, { limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
@@ -38,10 +48,29 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     attachmentsDir: options.attachmentsDir,
     clientDist: options.clientDist,
     settings: undefined as never,
+    secureCookies: options.secureCookies ?? process.env.COOKIE_SECURE === '1',
   };
 
   fs.mkdirSync(options.attachmentsDir, { recursive: true });
   const hasClient = fs.existsSync(path.join(options.clientDist, 'index.html'));
+
+  /**
+   * 鉴权钩子：/api 下除了登录接口，一律要带有效会话；
+   * 通过后把 user 挂到 req 上，并用 bindUser 绑定到当前请求的 user_id。
+   *
+   * 静态页面/资源放行（页面本身不含数据，数据都在 /api 后面）；
+   * /api/attachments/ 也挂在这个实例上，所以同样会被拦。
+   */
+  app.addHook('onRequest', async (req) => {
+    const path = req.url.split('?')[0];
+    if (!path.startsWith('/api/')) return;
+    if (PUBLIC_ROUTES.has(path)) return;
+    const token = readSessionCookie(req.headers.cookie);
+    const user = token ? resolveSession(options.holder.db, token) : null;
+    if (!user) throw unauthorized();
+    req.user = user;
+    bindUser(user.id);
+  });
 
   // 错误处理需在注册路由前设置，子上下文才能继承。
   app.setErrorHandler((error, req, reply) => {
@@ -78,6 +107,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   await app.register(
     async (api) => {
+      authRoutes(api, ctx);
       contentRoutes(api, ctx);
       practiceRoutes(api, ctx);
       studyRoutes(api, ctx);
