@@ -380,7 +380,7 @@ export default function CardsPage() {
             aria-pressed={favorite}
             onClick={() => setFavorite((value) => !value)}
             className={cn(
-              'col-span-2 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border text-label transition-colors',
+              'col-span-1 col-start-2 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border text-label transition-colors',
               favorite
                 ? 'border-foreground bg-foreground font-semibold text-background'
                 : 'border-border text-muted-foreground hover:text-foreground',

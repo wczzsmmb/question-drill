@@ -137,6 +137,10 @@ interface RoamConfig {
   cardEvery: number;
   /** whole_paper = 交卷才看解析；per_question = 答完立即看答案 */
   feedback: 'whole_paper' | 'per_question';
+  /** 作答状态开关：关掉时保留选择但不生效（和计时一样） */
+  statusOn: boolean;
+  /** 题型开关：关掉时保留选择但不生效 */
+  typeOn: boolean;
 }
 
 const CONFIG_KEY = 'kaoyan.roam.config';
@@ -160,6 +164,8 @@ const DEFAULTS: RoamConfig = {
   optionRandom: false,
   cardEvery: 5,
   feedback: 'whole_paper',
+  statusOn: true,
+  typeOn: false,
 };
 
 const DURATIONS: { value: number; label: string }[] = [
@@ -283,7 +289,31 @@ function normalizeConfig(raw: RoamConfig | null | undefined): RoamConfig {
     cardEvery: base.cardEvery ?? DEFAULTS.cardEvery,
     optionRandom: base.optionRandom ?? DEFAULTS.optionRandom,
     feedback: base.feedback ?? DEFAULTS.feedback,
+    statusOn:
+      base.statusOn ??
+      rawConds.some((cond) => ['unseen', 'wrong', 'self', 'favorite'].includes(cond.kind)),
+    typeOn: base.typeOn ?? rawConds.some((cond) => cond.kind === 'type'),
   };
+}
+
+/** 加权规则的一行标题：错题次数：错≥2 次 / 题型：单选 / 题集：肖八 */
+function weightRuleTitle(scope: WeightScope, allCollections: CollectionSummary[], allPapers: PaperSummary[]): string {
+  switch (scope.kind) {
+    case 'wrong':
+      return `错题次数：错 ≥${scope.minWrong} 次`;
+    case 'self':
+      return `自评：${SELF_LABELS[scope.level]}`;
+    case 'unseen':
+      return '无作答记录';
+    case 'favorite':
+      return '已收藏的题';
+    case 'type':
+      return `题型：${TYPE_LABELS[scope.value]}`;
+    case 'collection':
+      return `题集：${scope.ids.length ? scope.ids.map((id) => allCollections.find((item) => item.id === id)?.name ?? `#${id}`).join('、') : '未选'}`;
+    case 'paper':
+      return `套卷：${scope.ids.length ? scope.ids.map((id) => allPapers.find((item) => item.id === id)?.full_name ?? `#${id}`).join('、') : '未选'}`;
+  }
 }
 
 /** 一条加权规则的命中范围，一句话说清楚 */
@@ -460,17 +490,17 @@ export default function RoamPage() {
       feedback: config.feedback,
       cardTypes: cardCond?.types?.length ? cardCond.types : undefined,
       cardCollectionIds: cardCond?.collectionIds?.length ? cardCond.collectionIds : undefined,
-      minWrong: minWrong || undefined,
-      unseenOnly: conds.some((cond) => cond.kind === 'unseen') || undefined,
-      selfLevels: selfLevels.length ? selfLevels : undefined,
+      minWrong: (config.statusOn ? minWrong : 0) || undefined,
+      unseenOnly: (config.statusOn && conds.some((cond) => cond.kind === 'unseen')) || undefined,
+      selfLevels: config.statusOn && selfLevels.length ? selfLevels : undefined,
       collectionIds: collectionIds.length ? collectionIds : undefined,
       paperIds: paperIds.length ? paperIds : undefined,
-      questionTypes: types.length ? Array.from(new Set(types)) : undefined,
-      favorite: conds.some((cond) => cond.kind === 'favorite') || undefined,
+      questionTypes: config.typeOn && types.length ? Array.from(new Set(types)) : undefined,
+      favorite: (config.statusOn && conds.some((cond) => cond.kind === 'favorite')) || undefined,
       search: searchCond?.value.trim() || undefined,
       weights,
     };
-  }, [conds, config.cardEvery, config.feedback]);
+  }, [conds, config.cardEvery, config.feedback, config.statusOn, config.typeOn]);
 
   const query = qs({
     balanced: filter.balanced,
@@ -525,6 +555,9 @@ export default function RoamPage() {
   const typeSet = new Set(typeConds.map((cond) => cond.value));
   const rangeCollectionIds = conds.flatMap((cond) => (cond.kind === 'collection' ? cond.ids : []));
   const rangePaperIds = conds.flatMap((cond) => (cond.kind === 'paper' ? cond.ids : []));
+  const cardsPerGroup = cardsCond
+    ? Math.min(cardTotal, Math.floor(33 / Math.max(1, cardsCond.every ?? config.cardEvery)))
+    : 0;
   const rangeCollectionLabel = rangeCollectionIds.length
     ? rangeCollectionIds.map((id) => allCollections.find((item) => item.id === id)?.name ?? `#${id}`).join('、')
     : '全部';
@@ -540,6 +573,15 @@ export default function RoamPage() {
 
   function replaceKinds(kinds: CondKind[], next: Cond[]) {
     commitConds([...conds.filter((cond) => !kinds.includes(cond.kind)), ...next]);
+  }
+
+  function toggleStatusOn(value: boolean) {
+    patch({ statusOn: value });
+    if (value && statusMode === 'all') setStatus('wrong');
+  }
+
+  function toggleTypeOn(value: boolean) {
+    patch({ typeOn: value });
   }
 
   function setStatus(mode: 'all' | 'unseen' | 'wrong' | 'self' | 'favorite') {
@@ -818,11 +860,11 @@ export default function RoamPage() {
           </div>
 
           <div className="rounded-lg border border-border px-3.5 py-3">
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <p className="text-label font-semibold text-foreground">作答状态</p>
-              <span className="text-meta text-muted-foreground">五选一</span>
+              <Switch checked={config.statusOn} onCheckedChange={toggleStatusOn} aria-label="启用作答状态筛选" />
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            <div className={cn('mt-2 flex flex-wrap gap-1.5', !config.statusOn && 'pointer-events-none opacity-45')}>
               {(
                 [
                   ['all', '全部'],
@@ -838,7 +880,7 @@ export default function RoamPage() {
               ))}
             </div>
             {statusMode === 'wrong' ? (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div className={cn('mt-2 flex flex-wrap items-center gap-1.5', !config.statusOn && 'pointer-events-none opacity-45')}>
                 <span className="text-meta text-muted-foreground">错</span>
                 {[1, 2, 3, 5].map((value) => (
                   <Chip
@@ -852,7 +894,7 @@ export default function RoamPage() {
               </div>
             ) : null}
             {statusMode === 'self' ? (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div className={cn('mt-2 flex flex-wrap items-center gap-1.5', !config.statusOn && 'pointer-events-none opacity-45')}>
                 <span className="text-meta text-muted-foreground">自评</span>
                 {(['dont_know', 'lucky', 'understand'] as SelfLevel[]).map((level) => (
                   <Chip key={level} active={selfLevelSet.has(level)} onClick={() => toggleSelfLevel(level)}>
@@ -864,11 +906,14 @@ export default function RoamPage() {
           </div>
 
           <div className="rounded-lg border border-border px-3.5 py-3">
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <p className="text-label font-semibold text-foreground">题型</p>
-              <span className="text-meta text-muted-foreground">不选就是全部</span>
+              <Switch checked={config.typeOn} onCheckedChange={toggleTypeOn} aria-label="启用题型筛选" />
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            <div className={cn('mt-2 flex flex-wrap gap-1.5', !config.typeOn && 'pointer-events-none opacity-45')}>
+              <Chip active={typeSet.size === 0} onClick={() => replaceKinds(['type'], [])}>
+                全部
+              </Chip>
               {(['single', 'multi', 'blank'] as QuestionType[]).map((value) => (
                 <Chip key={value} active={typeSet.has(value)} onClick={() => toggleType(value)}>
                   {TYPE_LABELS[value]}
@@ -878,27 +923,27 @@ export default function RoamPage() {
           </div>
 
           <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-            <Row label="平衡作答" hint="优先出作答次数少的题，不改变范围">
+            <Row label="平衡作答" hint="均衡抽取，作答次数少者优先">
               <Switch checked={balancedOn} onCheckedChange={toggleBalanced} />
             </Row>
-            <Row label="知识点卡混排" hint="和题目共用一个题号，不判分">
+            <Row
+              label="卡片范围"
+              hint={`每 ${cardsCond?.every ?? config.cardEvery} 题插 1 张 · ${cardsCond ? cardCondLabel(cardsCond) : '不限'}`}
+              disabled={!cardsCond}
+            >
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!cardsCond}
+                onClick={() => cardsCond && setCardPicker(cardsCond.id)}
+                className="px-2.5"
+              >
+                配置
+              </Button>
+            </Row>
+            <Row label="知识点卡混排">
               <Switch checked={!!cardsCond} onCheckedChange={toggleCards} />
             </Row>
-            {cardsCond ? (
-              <Row
-                label="卡片范围"
-                hint={`每 ${cardsCond.every ?? config.cardEvery} 题插 1 张 · ${cardCondLabel(cardsCond)}`}
-              >
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setCardPicker(cardsCond.id)}
-                  className="px-2.5"
-                >
-                  配置
-                </Button>
-              </Row>
-            ) : null}
           </div>
 
           <div className="overflow-hidden rounded-lg border border-border">
@@ -931,7 +976,7 @@ export default function RoamPage() {
               ? '统计失败'
               : total === 0
                 ? '这组条件没有交集 · 去掉一部分再试'
-                : `范围 ${total} 题${cardTotal > 0 ? ` · 卡 ${cardTotal} 张` : ''} · 每组 33 题`}
+                : `范围 ${total} 题${cardTotal > 0 ? ` · 卡 ${cardTotal} 张` : ''} · 每组 ≈ 33 题${cardsPerGroup > 0 ? ` + ${cardsPerGroup} 张卡` : ''}`}
         </p>
 
         <div className="mt-3">
@@ -1194,41 +1239,30 @@ export default function RoamPage() {
           if (!cond) return null;
           return (
             <div className="space-y-2 pb-2">
-              <p className="text-meta leading-4 text-muted-foreground">
-                命中的题按倍数放大被抽中的概率，多条规则同时命中会连乘。只改抽题概率，不改题目范围。
-                加权是相对的：覆盖了大半个题库的条件、或题库里根本没有的题，倍数再大也看不出区别，下面的「每组约几道」就是真实效果。
+              <p className="text-meta tabular-nums text-muted-foreground">
+                本组 ≈ {weightPreview?.draw ?? 33} 题
+                {cardsPerGroup > 0 ? ` + ${cardsPerGroup} 张知识点卡` : ''}
               </p>
-              {weightPreview ? (
-                <div className="rounded-xl bg-muted/60 px-3 py-2 text-meta leading-5 text-muted-foreground">
-                  本组 {weightPreview.draw} 题，其中加权命中的约{' '}
-                  <span className="font-semibold text-foreground">{weightPreview.boosted.expected.toFixed(1)}</span> 道
-                  （不加权时约 {weightPreview.boosted.baseline.toFixed(1)} 道）
-                  {weightPreview.draw >= weightPreview.pool ? (
-                    <span className="mt-1 block text-foreground">
-                      筛选后只剩 {weightPreview.pool} 题，一组就能抽完，加权不会改变结果
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
               {cond.rules.length === 0 ? (
                 <p className="py-3 text-center text-meta text-muted-foreground">还没有规则 · 等概率抽取</p>
               ) : null}
               {cond.rules.map((rule, index) => {
                 const stat = weightPreview?.rules[index];
-                const dead = stat ? stat.hit === 0 : false;
-                const saturated = stat && weightPreview ? stat.hit >= weightPreview.pool : false;
+                const dead = stat && weightPreview && weightPreview.pool > 0 ? stat.hit === 0 : false;
+                const saturated =
+                  stat && weightPreview && weightPreview.pool > 0
+                    ? stat.hit >= weightPreview.pool && stat.hit > 0
+                    : false;
                 return (
                 <div key={rule.id} className="rounded-xl border border-border px-3 py-2.5">
                   <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
-                      <p className="text-label font-medium text-foreground">{WEIGHT_SCOPE_LABELS[rule.scope.kind]}</p>
-                      <p className="mt-0.5 truncate text-meta text-muted-foreground">
-                        {weightScopeLabel(rule.scope, allCollections, allPapers)}
+                      <p className="truncate text-label font-medium text-foreground">
+                        {weightRuleTitle(rule.scope, allCollections, allPapers)}
                       </p>
                       {stat ? (
                         <p className={cn('mt-1 text-meta tabular-nums', dead || saturated ? 'text-foreground' : 'text-muted-foreground')}>
-                          命中 {stat.hit} 题 · 每组约 {stat.expected.toFixed(1)} 道
-                          {stat.baseline > 0 ? `（不加权 ${stat.baseline.toFixed(1)} 道）` : ''}
+                          命中 {stat.hit} 题 · 每组 ≈ {stat.expected.toFixed(1)} 题
                         </p>
                       ) : null}
                       {dead ? <p className="mt-1 text-meta text-foreground">题库里没有这类题，这条规则不会生效</p> : null}
