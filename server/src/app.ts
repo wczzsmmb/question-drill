@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static';
 import type { DatabaseHolder } from './db/index.js';
 import { HttpError, unauthorized } from './lib/http.js';
 import { bindUser } from './lib/scope.js';
-import { authRoutes, readSessionCookie } from './routes/auth.js';
+import { authRoutes, readSessionCookie, renewCookie } from './routes/auth.js';
 import { resolveSession } from './services/authService.js';
 import { contentRoutes } from './routes/content.js';
 import { practiceRoutes } from './routes/practice.js';
@@ -61,15 +61,19 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
    * 静态页面/资源放行（页面本身不含数据，数据都在 /api 后面）；
    * /api/attachments/ 也挂在这个实例上，所以同样会被拦。
    */
-  app.addHook('onRequest', async (req) => {
+  app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0];
     if (!path.startsWith('/api/')) return;
     if (PUBLIC_ROUTES.has(path)) return;
     const token = readSessionCookie(req.headers.cookie);
-    const user = token ? resolveSession(options.holder.db, token) : null;
-    if (!user) throw unauthorized();
-    req.user = user;
-    bindUser(user.id);
+    const session = token ? resolveSession(options.holder.db, token) : null;
+    if (!session) throw unauthorized();
+    req.user = session.user;
+    bindUser(session.user.id);
+    // 滑动续期：库里的到期时间推后了，Cookie 的有效期也要一起推，不然浏览器先过期就被登出
+    if (session.renewed) {
+      reply.header('set-cookie', renewCookie(token, ctx.secureCookies || req.protocol === 'https'));
+    }
   });
 
   // 错误处理需在注册路由前设置，子上下文才能继承。

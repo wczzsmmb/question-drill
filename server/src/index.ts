@@ -32,7 +32,8 @@ const app = await buildApp({
   attachmentsDir: config.attachmentsDir,
   clientDist: config.clientDist,
   logger: { level: process.env.LOG_LEVEL ?? 'info' },
-  secureCookies: process.env.COOKIE_SECURE === '1' || config.isProduction,
+  // 只有显式 COOKIE_SECURE=1 或请求走 https 时才加 Secure，局域网 http 直接能用
+  secureCookies: process.env.COOKIE_SECURE === '1',
 });
 
 await app.listen({ port: config.port, host: config.host });

@@ -163,9 +163,14 @@ export function bootstrapAdmin(db: DB, password?: string): { created: boolean; p
 
 // ── 会话 ────────────────────────────────────────────────────────────
 export const SESSION_COOKIE = 'ky_sid';
-const SESSION_DAYS = 30;
-/** last_seen_at 最多 5 分钟写一次，别每条请求都落盘 */
-const TOUCH_MS = 5 * 60 * 1000;
+/**
+ * 一次登录管很久：Cookie 和库里的会话都按 400 天（浏览器 Cookie 上限）发，
+ * 并且每次访问都把到期时间往后推——只要在用就永远不用重新登录。
+ */
+export const SESSION_DAYS = 400;
+export const SESSION_MAX_AGE_SECONDS = SESSION_DAYS * 86_400;
+/** 续期节流：最多 10 分钟写一次库、刷一次 Cookie，别每条请求都落盘 */
+const TOUCH_MS = 10 * 60 * 1000;
 
 function tokenHash(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -200,8 +205,16 @@ export function createSession(
   return { token, expiresAt: expires.toISOString() };
 }
 
-/** 校验 cookie 里的 token；过期/禁用/不存在都返回 null */
-export function resolveSession(db: DB, token: string, options: { now?: Date } = {}): PublicUser | null {
+/**
+ * 校验 cookie 里的 token；过期/禁用/不存在都返回 null。
+ * renewed=true 表示这次该顺手把 Cookie 的 Max-Age 也续上（否则库里的会话还活着，
+ * 浏览器端 Cookie 却先到期了，人就被退出了）。
+ */
+export function resolveSession(
+  db: DB,
+  token: string,
+  options: { now?: Date } = {},
+): { user: PublicUser; renewed: boolean } | null {
   if (!token) return null;
   const now = options.now ?? new Date();
   const row = db
@@ -217,16 +230,17 @@ export function resolveSession(db: DB, token: string, options: { now?: Date } = 
     return null;
   }
   if (Number(row.disabled) === 1) return null;
+  let renewed = false;
   if (now.getTime() - Date.parse(row.last_seen_at) > TOUCH_MS) {
-    // 滑动续期：30 天内有在用就一直续，别让人写一半被踢出去
     const nextExpiry = new Date(now.getTime() + SESSION_DAYS * 86_400_000).toISOString();
     db.prepare('UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?').run(
       now.toISOString(),
       nextExpiry,
       tokenHash(token),
     );
+    renewed = true;
   }
-  return toPublicUser(row);
+  return { user: toPublicUser(row), renewed };
 }
 
 export function revokeSession(db: DB, token: string): void {
@@ -307,9 +321,26 @@ export function login(
   };
 }
 
-export function changeOwnPassword(db: DB, userId: number, current: string, next: string): void {
+/**
+ * 自己改密码：校验旧密码 → 换新 hash → 踢掉其它设备的会话，
+ * 当前这台（keepToken）保留，改完不用重新登录。
+ */
+export function changeOwnPassword(
+  db: DB,
+  userId: number,
+  current: string,
+  next: string,
+  keepToken?: string,
+): void {
   const user = getUser(db, userId);
   if (!user) throw unauthorized();
   if (user.password_hash === '!' || !verifyPassword(current, user.password_hash)) throw badRequest('当前密码不正确');
-  setPassword(db, userId, next);
+  if (next.length < 8) throw badRequest('密码至少 8 位');
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(next), userId);
+  if (keepToken) {
+    const keep = tokenHash(keepToken);
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ? AND token_hash <> ?').run(userId, keep);
+  } else {
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(userId);
+  }
 }

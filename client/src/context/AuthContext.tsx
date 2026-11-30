@@ -48,7 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [status, setStatus] = useState<'loading' | 'in' | 'out'>('loading');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (attempt = 0) => {
     try {
       const result = await api.get<{ user: AuthUser; users?: AuthUser[] }>('/auth/me');
       setUser(result.user);
@@ -61,7 +61,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStatus('out');
         return;
       }
-      // 网络问题时先别把人踢出去，让重试按钮去处理
+      // 网络抖动（地铁里、刚切回前台）不是退出登录：退避重试几次再认输
+      if (attempt < 3) {
+        window.setTimeout(() => void load(attempt + 1), 600 * (attempt + 1));
+        return;
+      }
       setStatus(user ? 'in' : 'out');
     }
   }, [user]);
@@ -104,6 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const changePassword = useCallback(async (current: string, next: string) => {
+    // 服务端只踢其它设备，这台继续登录，所以这里不用重建会话
     await api.post('/auth/password', { current, next });
   }, []);
 

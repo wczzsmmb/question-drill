@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { badRequest, unauthorized } from '../lib/http.js';
 import {
   SESSION_COOKIE,
+  SESSION_MAX_AGE_SECONDS,
   changeOwnPassword,
   createSession,
   login,
@@ -12,7 +13,8 @@ import {
 } from '../services/authService.js';
 import type { AppContext } from './context.js';
 
-const COOKIE_DAYS = 30;
+/** 会话 Cookie 的有效期（秒）：400 天，用着就一直续 */
+const COOKIE_MAX_AGE = SESSION_MAX_AGE_SECONDS;
 
 function parse<T extends z.ZodTypeAny>(schema: T, data: unknown): z.infer<T> {
   const result = schema.safeParse(data);
@@ -33,7 +35,7 @@ export function readSessionCookie(cookieHeader: string | undefined): string {
   return '';
 }
 
-function cookieHeader(token: string, maxAgeSeconds: number, secure: boolean): string {
+export function cookieHeader(token: string, maxAgeSeconds: number, secure: boolean): string {
   return [
     `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -46,7 +48,8 @@ function cookieHeader(token: string, maxAgeSeconds: number, secure: boolean): st
 
 export function authRoutes(app: FastifyInstance, ctx: AppContext) {
   const db = () => ctx.holder.db;
-  const secure = () => ctx.secureCookies;
+  /** 反代转发时按 x-forwarded-proto 判断；COOKIE_SECURE=1 可以强制打开 */
+  const secure = (req: FastifyRequest) => ctx.secureCookies || req.protocol === 'https';
 
   app.post('/auth/login', (req: FastifyRequest, reply: FastifyReply) => {
     const body = parse(z.object({ username: z.string().min(1), password: z.string().min(1) }), req.body);
@@ -56,14 +59,14 @@ export function authRoutes(app: FastifyInstance, ctx: AppContext) {
       ip: req.ip,
       userAgent: req.headers['user-agent'] ?? undefined,
     });
-    reply.header('set-cookie', cookieHeader(result.session.token, COOKIE_DAYS * 86_400, secure()));
+    reply.header('set-cookie', cookieHeader(result.session.token, COOKIE_MAX_AGE, secure(req)));
     return { user: result.user, expiresAt: result.session.expiresAt };
   });
 
   app.post('/auth/logout', (req: FastifyRequest, reply: FastifyReply) => {
     const token = readSessionCookie(req.headers.cookie);
     if (token) revokeSession(db(), token);
-    reply.header('set-cookie', cookieHeader('', 0, secure()));
+    reply.header('set-cookie', cookieHeader('', 0, secure(req)));
     return { ok: true };
   });
 
@@ -78,17 +81,23 @@ export function authRoutes(app: FastifyInstance, ctx: AppContext) {
     };
   });
 
-  app.post('/auth/password', (req: FastifyRequest) => {
+  app.post('/auth/password', (req: FastifyRequest, reply: FastifyReply) => {
     if (!req.user) throw unauthorized();
     const body = parse(z.object({ current: z.string().min(1), next: z.string().min(8) }), req.body);
-    changeOwnPassword(db(), req.user.id, body.current, body.next);
-    // 改完密码所有会话都失效了，给自己重开一个，免得当场被踢
-    const session = createSession(db(), req.user.id, { userAgent: req.headers['user-agent'] ?? undefined, ip: req.ip });
-    return { ok: true, token: session.token, expiresAt: session.expiresAt };
+    const token = readSessionCookie(req.headers.cookie);
+    // 只踢其它设备，这台继续登录状态
+    changeOwnPassword(db(), req.user.id, body.current, body.next, token);
+    if (token) reply.header('set-cookie', cookieHeader(token, COOKIE_MAX_AGE, secure(req)));
+    return { ok: true };
   });
 
   /** 心跳式校验：给部署后的健康检查用，不暴露任何数据 */
   app.get('/auth/ping', (req: FastifyRequest) => ({ ok: true, user: req.user?.username ?? null }));
+}
+
+/** 给鉴权钩子用：会话该续期时顺手把 Cookie 的 Max-Age 也往后推 */
+export function renewCookie(token: string, secure: boolean): string {
+  return cookieHeader(token, COOKIE_MAX_AGE, secure);
 }
 
 /** 供其它路由复用：当前登录用户（一定存在，钩子已经拦过） */
@@ -97,4 +106,4 @@ export function currentUser(req: FastifyRequest) {
   return req.user;
 }
 
-export { resolveSession };
+

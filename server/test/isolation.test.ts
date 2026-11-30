@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resetLoginFailures } from '../src/services/authService.js';
+import { createSession, resetLoginFailures } from '../src/services/authService.js';
 import {
   ADMIN,
   api,
@@ -92,13 +92,30 @@ describe('账号', () => {
     expect((await apiAs(ctx, member.cookie, 'GET', '/api/home')).status).toBe(401);
   });
 
-  it('改了自己的密码，旧会话全部作废', async () => {
+  it('登录 Cookie 管很久（400 天），不是一会儿就退', async () => {
+    const login = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: ADMIN });
+    const setCookie = String(login.headers['set-cookie']);
+    const maxAge = Number(/Max-Age=(\d+)/.exec(setCookie)?.[1] ?? 0);
+    expect(maxAge).toBeGreaterThanOrEqual(365 * 86_400);
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Lax');
+  });
+
+  it('改密码后这台设备继续登录，只把其它设备踢掉', async () => {
+    // member 在另一台设备上也登着（第二个会话）
+    const other = createMember(ctx, 'member2');
+    const otherDevice = createSession(ctx.holder.db, member.user.id);
     const changed = await apiAs(ctx, member.cookie, 'POST', '/api/auth/password', {
       current: member.password,
       next: 'brand-new-pass-1',
     });
     expect(changed.status).toBe(200);
-    expect((await apiAs(ctx, member.cookie, 'GET', '/api/home')).status).toBe(401);
+    // 当前设备不受影响
+    expect((await apiAs(ctx, member.cookie, 'GET', '/api/home')).status).toBe(200);
+    // 另一台设备被踢
+    expect((await apiAs(ctx, `ky_sid=${otherDevice.token}`, 'GET', '/api/home')).status).toBe(401);
+    // 别人（另一个账号）当然也没事
+    expect((await apiAs(ctx, other.cookie, 'GET', '/api/home')).status).toBe(200);
     const login = await ctx.app.inject({
       method: 'POST',
       url: '/api/auth/login',
